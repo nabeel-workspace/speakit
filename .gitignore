@@ -1,0 +1,3 @@
+spike/
+src-tauri/target/
+*.log

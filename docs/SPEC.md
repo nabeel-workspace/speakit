@@ -1,0 +1,152 @@
+# SPEC
+
+## 2.1 Context
+- **App:** tray-only Windows app. No main window.
+- **User:** one developer (me), on Windows 10/11 x64.
+- **Problem:** hear selected text in a good offline voice with no lag.
+
+## 2.2 Tech stack (fixed)
+Exact versions are NOT guessed here. Phase 0 reads the official sources and writes the exact versions into `ASSUMPTIONS.md`. After that, they are fixed.
+
+| Part | Choice | Note |
+|---|---|---|
+| App framework | Tauri 2.x | tray + installer. Do not use Tauri v1. |
+| Language | Rust (stable) | `rust-version` set in `Cargo.toml` |
+| Hotkey | `tauri-plugin-global-shortcut` | Phase 0 confirms current API |
+| Clipboard | `arboard` crate | candidate, Phase 0 confirms |
+| Simulate Ctrl+C | `enigo` crate | candidate, Phase 0 confirms |
+| Speech engine | Piper, run as a **child process**, started once at app start | integration method decided in Phase 0 (see 2.3) |
+| Audio playback | `rodio` crate | candidate, Phase 0 confirms |
+| Config | `config.json` read with `serde_json` | no UI |
+| Logging | `tracing` + file in `%APPDATA%\SpeakIt\logs\` | |
+| Frontend | none (no webview window) | `src` frontend folder stays minimal |
+
+Forbidden: any HTTP client crate (`reqwest`, `ureq`, `hyper` as a direct dependency), any telemetry, any auto-updater.
+Rule: ask before adding any dependency not in this table.
+
+## 2.3 Piper integration (decided in Phase 0)
+Why this is open: the old `rhasspy/piper` repo is archived. The active repo is `OHF-Voice/piper1-gpl` (GPL-3.0). It is mainly a Python package, and it also has a C++ library/CLI (`libpiper`). It is not clear which of these gives a simple Windows program that can stay running.
+
+Phase 0 tests these options in this order and picks the first that works:
+- **A.** A Windows executable that reads text from stdin and writes raw audio to stdout, started once and kept running.
+- **B.** `libpiper` CLI built for Windows.
+- **C.** Python `piper-tts` inside a bundled virtual environment, started once as a child process.
+- **D (last resort, needs my approval):** a local-only HTTP mode on 127.0.0.1. This would break "no server", so it needs a clear yes from me.
+
+The decision and reasons go in `ASSUMPTIONS.md`.
+
+Licence note: Piper is GPL-3.0. This is fine for personal use. If I ever share the app, I must check the licence terms first.
+
+## 2.4 Data model
+No database. There are three small structures.
+
+**Config** (`%APPDATA%\SpeakIt\config.json`)
+
+| Field | Type | Default | Rules |
+|---|---|---|---|
+| `hotkey` | string | `"Ctrl+Alt+R"` | must parse as a valid shortcut |
+| `voice_model_path` | string | set in Phase 0 | path to the `.onnx` voice file; file must exist |
+| `speed` | number | `1.0` | allowed range 0.5 to 2.0. Higher = faster speech. Map this to Piper's own setting. |
+| `volume` | number | `1.0` | allowed range 0.0 to 1.5 |
+| `max_chars` | integer | `20000` | text longer than this is cut at the last sentence end before the limit |
+
+Rules:
+- Missing file: create it with defaults.
+- Invalid field: log it, show a tray notification once, use the default for that field only.
+- Unknown extra fields: ignore.
+
+**SpeechState** (in memory): `Idle` or `Speaking`.
+
+**Sentence queue** (in memory): ordered list of sentence strings for the current read. Cleared on stop.
+
+## 2.5 User flows
+
+**Flow 1: read selection**
+1. App is running in the tray, Piper is loaded, state is `Idle`.
+2. User selects text in any app.
+3. User presses the hotkey.
+4. App waits until the hotkey keys are released (max 300 ms).
+5. App saves the current clipboard text.
+6. App puts a unique marker string in the clipboard.
+7. App simulates Ctrl+C.
+8. App polls the clipboard every 20 ms for up to 500 ms until it differs from the marker.
+9. App reads the new text, then restores the saved clipboard text.
+10. App splits the text into sentences, state becomes `Speaking`, and playback starts.
+11. When all sentences are done, state becomes `Idle`.
+
+**Flow 2: stop**
+1. State is `Speaking`. User presses the hotkey again.
+2. App stops audio and clears the queue. State becomes `Idle`. No new read starts.
+
+**Flow 3: quit**
+1. Right-click tray icon, Quit.
+2. App stops audio, stops the Piper process, exits. No Piper process stays behind.
+
+## 2.6 Features and acceptance criteria
+
+### F1: Hotkey reads the selection
+- Given state is `Idle` and text is selected, when the user presses the hotkey, then speech starts and the log shows `first_audio_ms`.
+- Given nothing is selected (clipboard does not change within 500 ms), when the user presses the hotkey, then nothing is spoken, the tray tooltip shows "No text selected" for 3 seconds, and the clipboard is restored.
+- Given the selection is longer than `max_chars`, then only the text up to the last sentence end before the limit is spoken, and a log line says it was cut.
+- Edge: selection is only spaces or symbols with no letters or digits: nothing is spoken, same tooltip as "No text selected".
+- Edge: another program holds the clipboard open and the app cannot read it: retry up to 3 times with 50 ms gaps, then log an error and show tooltip "Clipboard busy".
+- Edge: the hotkey is already used by another app: on startup, show a tray notification "Hotkey in use: change it in config.json" and keep running (tray + Quit still work).
+
+### F2: Hotkey stops speech
+- Given state is `Speaking`, when the user presses the hotkey, then sound stops within 300 ms and state is `Idle`.
+- Given state is `Speaking` and the user presses the hotkey, then no new selection read happens on that press.
+
+### F3: Tray icon
+- The tray menu has exactly one item: **Quit**.
+- Tooltip text is "SpeakIt" when idle and "SpeakIt: speaking" when speaking.
+- Only one copy of the app can run. A second launch exits immediately.
+
+### F4: Piper stays loaded, sentence by sentence
+- Given the app has started, then the Piper process is started once and kept alive. It is never restarted per read.
+- Given a read of several sentences, then sentence 2 is generated while sentence 1 plays.
+- Given the Piper process dies, then show a tray notification "Voice engine stopped", log it, and try to restart it **once**. If that fails, stay in an error state: hotkey shows the same notification. No other voice is used.
+
+## 2.7 Screens / API surface
+- No screens. Tray menu only (see F3).
+- Esc to stop is **not** in v1. Reason: a global Esc hook would break Esc in other apps. Only the hotkey stops speech.
+
+## 2.8 Non-goals for v1
+- macOS and Linux builds
+- Settings window
+- Other languages (English only, one voice)
+- Kokoro or any second engine
+- Voice fallback
+- Highlighting the spoken word
+- Reading queue or history
+- Autostart with Windows
+- Auto-update
+- Saving audio to a file
+
+## 2.9 Constraints and rules
+Folder structure:
+```
+src-tauri/src/
+  main.rs            start-up only
+  app.rs             wiring: hotkey -> flow -> state
+  config.rs          Config load/validate (pure, unit-tested)
+  sentences.rs       sentence splitter (pure, unit-tested)
+  speech/
+    mod.rs           trait SpeechEngine
+    piper.rs         Piper child-process engine
+    player.rs        audio playback + stop
+  platform/
+    mod.rs           trait SelectionReader
+    windows.rs       Ctrl+C trick + clipboard save/restore
+```
+- All Windows-specific code lives in `platform/windows.rs`. This keeps later macOS and Linux work small.
+- The app talks to speech only through the `SpeechEngine` trait, so Kokoro can be added later.
+- No `unwrap()` or `expect()` outside tests. Return errors and log them.
+- Never log the selected text. Log only its length. (The text may be private.)
+- Clipboard: if the clipboard held non-text data (like an image), v1 restores text only and logs a warning. This is a known limit.
+- Do not modify files outside the current phase.
+
+## 2.10 Open questions (each has a default; use the default unless instructed otherwise)
+1. Default hotkey `Ctrl+Alt+R`. Is there a conflict on the target PC? (Default: use it.)
+2. Which English voice? (Default: Phase 0 listening test, user picks from 3.)
+3. Clipboard with images: restore text only? (Default: yes, text only.)
+4. Does Phase 0 find a Piper method that avoids bundling Python? (Default: prefer A or B over C.)

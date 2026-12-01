@@ -1,0 +1,68 @@
+# PHASES
+
+Rules for every phase: plan first and list assumptions before code. Run `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test` and `cargo build` before saying done. One commit per phase. Do not work on `main` directly for risky changes (use a branch).
+
+## Phase 0: Verify facts and Piper spike (no app code yet)
+- **Goal:** replace every guess with a checked fact.
+- **Tasks:**
+  1. Read official docs. Record exact current versions: Tauri 2.x, `tauri-plugin-global-shortcut`, `arboard`, `enigo`, `rodio`, Rust toolchain. Confirm each crate works on Windows and still fits the table in 2.2.
+  2. Test Piper integration options A, B, C (see 2.3) on this PC. Pick one.
+  3. Download 3 English voices. Make a short test WAV with each, using the same 3 sentences.
+  4. Measure Piper time-to-first-audio for one sentence with the engine already running.
+- **Files likely touched:** `docs/ASSUMPTIONS.md`, a throwaway `spike/` folder (not kept).
+- **Done when:** `ASSUMPTIONS.md` has exact versions, the chosen Piper method, the 3 WAV file paths for listening, and the measured numbers.
+- **Report back:** the table of versions, the chosen method with reasons, and the measured delay. **Then stop and wait for voice choice.**
+- **Commit:** `docs: phase 0 verified versions and piper method`
+
+## Phase 1: Project setup
+- **Goal:** empty tray app builds and runs.
+- **Tasks:** create Tauri 2 project with no visible window; tray icon with Quit; single-instance; logging to file; set up `cargo fmt`, `clippy`, `test`; add `README` with the exact commands.
+- **Files likely touched:** `Cargo.toml`, `tauri.conf.json`, `main.rs`, `app.rs`.
+- **Done when:** `cargo build` passes; app starts, shows tray icon; Quit exits and the process is gone; second launch exits at once.
+- **Report back:** commands used; description of the tray menu.
+- **Commit:** `chore: tray-only tauri 2 skeleton`
+
+## Phase 2: Config
+- **Goal:** load and validate `config.json`.
+- **Tasks:** implement `config.rs` per 2.4; create default file when missing; unit tests for every rule.
+- **Done when:** tests cover: missing file, invalid hotkey, speed out of range, missing voice file, unknown fields. All pass.
+- **Report back:** list of tests and what each checks.
+- **Commit:** `feat: config loading and validation`
+
+## Phase 3: Speech engine and playback (hardcoded text)
+- **Goal:** the app speaks a fixed sentence at start-up in the chosen voice.
+- **Tasks:** `SpeechEngine` trait; `piper.rs` using the method chosen in Phase 0; start once; `player.rs` playback and stop; handle Piper crash per F4.
+- **Done when:** a temporary debug command speaks one sentence; Piper is started only once across 5 calls (log shows one start); killing the Piper process in Task Manager gives the tray notification.
+- **Report back:** measured `first_audio_ms`; how the child process is stopped on Quit.
+- **Commit:** `feat: piper engine and audio playback`
+
+## Phase 4: Sentence splitter and streaming
+- **Goal:** long text plays sentence by sentence without gaps.
+- **Tasks:** `sentences.rs` (split on `. ! ?` and line breaks; keep abbreviations like "e.g." and decimals like "3.5" together); queue; generate next sentence while the current plays; stop clears the queue.
+- **Done when:** unit tests pass for: normal text, abbreviations, decimals, no punctuation, very long sentence, empty text. A 10-sentence text has no audible gap longer than 300 ms. Stop works within 300 ms.
+- **Report back:** test list; gap and stop measurements.
+- **Commit:** `feat: sentence streaming and stop`
+
+## Phase 5: Hotkey and selection capture
+- **Goal:** read the selection from any app and restore the clipboard.
+- **Tasks:** `platform/windows.rs` per Flow 1 steps 4-9; register hotkey; all F1 edge cases. Put clipboard logic behind a trait so it can be unit-tested with a fake clipboard.
+- **Done when:** unit tests pass with a fake clipboard (restore on success, on timeout, on busy). Manual: works in Chrome, Edge, Notepad and a PDF reader; clipboard text is the same before and after.
+- **Report back:** which apps were tested and results. Any app where it failed.
+- **Commit:** `feat: global hotkey and selection capture`
+
+## Phase 6: Wire it together and verify
+- **Goal:** the full flow works and meets the numbers.
+- **Tasks:** connect hotkey, capture, speech and stop with `SpeechState`; tooltips; hotkey-in-use notification; verify offline.
+- **Done when:**
+  - All Success tests in section 1 pass.
+  - Offline check: add a Windows Firewall outbound block rule for the app exe, run the full flow, it works.
+  - `cargo tree` shows none of the forbidden crates as direct dependencies.
+- **Report back:** `first_audio_ms` for 5 runs; the offline test result.
+- **Commit:** `feat: full read-aloud flow`
+
+## Phase 7: Package
+- **Goal:** one Windows installer that includes the Piper files and the voice.
+- **Tasks:** Tauri bundle config; include the Piper files and voice model as resources; test install on a clean user profile.
+- **Done when:** the installer runs; the app works after install with the default config; uninstall removes the app.
+- **Report back:** installer size; any manual steps still needed.
+- **Commit:** `build: windows installer`

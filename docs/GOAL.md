@@ -1,0 +1,40 @@
+# Goal
+
+A small Windows tray app. You select text in any app (browser, PDF, Word), press one hotkey, and hear the text in a natural Piper voice. Press the hotkey again to stop. It runs fully offline on your own PC. There is no server and no account.
+
+The reason this app exists: the free tool FluentVoice Pro switched voices often and lagged. This app must use **one voice, no fallback, no lag**.
+
+## One-sentence version
+Select text anywhere, press a hotkey, hear it in one steady Piper voice.
+
+## Priority order (when things conflict)
+1. Works correctly and never changes voice by itself
+2. Low delay (hotkey to first sound)
+3. Simplicity (fewer features, fewer files)
+4. Keeping the user's clipboard safe
+5. Looks and polish
+6. Cross-OS support (later)
+
+## Success tests
+Automatic:
+- `cargo test` passes (sentence splitter, config parsing, clipboard-restore logic).
+- `cargo clippy -- -D warnings` and `cargo fmt --check` pass.
+- App works with outbound network blocked (see Phase 6).
+
+Human-checked (on your PC):
+- Select text in Chrome/Edge, a PDF reader and Notepad. Press the hotkey. You hear the text.
+- Time from hotkey to first sound is under **1.5 seconds** for a 3-sentence selection (the app writes this number to the log as `first_audio_ms`).
+- Press the hotkey during speech. Sound stops within **300 ms**.
+- Your clipboard has the same text as before after each read.
+- The voice never changes between two reads.
+
+## What NOT to do
+- No server, no cloud voices, no network calls.
+- No fallback voice. If Piper fails, show an error. Never silently use another voice.
+- No settings window, no history, no word highlighting in v1.
+- No macOS or Linux build in v1.
+- Do not add features "just in case".
+
+## How to communicate
+- Short. Lead with what changed.
+- Conflicts: write `Conflict: X vs goal. Proposing: Y.`
