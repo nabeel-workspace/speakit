@@ -2,6 +2,8 @@
 
 mod app;
 mod config;
+mod platform;
+mod speech;
 
 use std::ffi::OsStr;
 use std::path::PathBuf;

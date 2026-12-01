@@ -107,3 +107,10 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **`max_chars` minimum:** positive integer (`>= 1`, default `20000`).
 - **Field-level validation:** `config.json` is parsed via `serde_json::Value` object inspection so one invalid field (wrong type or out of range) falls back to that field's default only, logs a warning, and triggers one startup notification without discarding other valid fields.
 - **Hotkey validation:** `tauri_plugin_global_shortcut::Shortcut::from_str` validates the configured `hotkey` string directly against Tauri's shortcut parser.
+
+### Phase 3 Decisions (Speech Engine & Playback)
+
+- **Audio playback (`rodio 0.23.0`):** Uses `rodio::DeviceSinkBuilder::open_default_sink()`, `rodio::Player::connect_new(sink.mixer())`, and `rodio::buffer::SamplesBuffer::new(NonZero<u16>, NonZero<u32>, Vec<f32>)`.
+- **Piper worker script:** `piper_worker.py` is embedded via `include_str!` and launched with `python -u -c` (overridable via `SPEAKIT_PYTHON` env var or bundled venv). Protocol: startup outputs 8-byte little-endian `(sample_rate: u32, channels: u32)`; each request is one JSON line `{"text", "length_scale", "volume"}`; response is length-prefixed `<I` 16-bit signed PCM chunks terminated by `0`.
+- **Windows child process hiding:** `CREATE_NO_WINDOW` (`0x0800_0000`) is isolated in `platform/windows.rs` so spawning the Python Piper worker never flashes a console window.
+- **Voice asset location in dev:** `en_US-amy-medium.onnx` and `en_US-amy-medium.onnx.json` are placed in `src-tauri/voices/` (`*.onnx` gitignored to keep repository history small).

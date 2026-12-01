@@ -1,3 +1,4 @@
 spike/
 src-tauri/target/
+src-tauri/voices/*.onnx
 *.log
