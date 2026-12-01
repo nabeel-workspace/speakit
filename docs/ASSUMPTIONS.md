@@ -121,3 +121,9 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **`max_chars` cut rule:** Input exceeding `max_chars` is cut at the last sentence end within `max_chars` (or at a word boundary within `max_chars` if even the first sentence exceeds `max_chars`).
 - **Gapless streaming:** Sentences are synthesized sequentially on `speakit-speech` with bounded lookahead (`<= 2` buffered segments in `rodio::Player`) and appended directly to the active `rodio::Player` queue so sentence `N+1` is generated while sentence `N` plays.
 - **Fast stop:** Calling `stop()` increments an `AtomicU64` generation counter, clears the sentence queue, and calls `rodio::Player::stop()`, discarding any in-flight synthesis result for the cancelled generation.
+
+### Phase 5 Decisions (Hotkey & Selection Capture)
+
+- **Clipboard (`arboard 3.7.0`):** Wrapped behind `ClipboardBackend` trait in `platform/mod.rs` so Flow 1 steps 5-9 and all F1 retry/restore edge cases are unit-tested with `FakeClipboard`.
+- **Keyboard simulation & release wait (`enigo 0.6.1` + `GetAsyncKeyState`):** Modifier release polling (Ctrl, Alt, Shift, Win) in `platform/windows.rs` uses `user32.dll`'s `GetAsyncKeyState` via FFI (no extra crate), polling every `10 ms` up to `300 ms` before sending `Ctrl+C`.
+- **Non-text original clipboard:** When original clipboard contains non-text data (e.g., an image), SpeakIt logs a warning and restores `""` so the temporary marker string never remains on the clipboard.

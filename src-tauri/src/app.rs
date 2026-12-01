@@ -1,4 +1,5 @@
 use crate::config::{self, Config};
+use crate::platform::{self, SelectionError, SelectionOutcome};
 use crate::sentences::{self, has_speakable_content};
 use crate::speech::piper::PiperEngine;
 use crate::speech::player::AudioPlayer;
@@ -6,6 +7,8 @@ use crate::speech::{EngineSupervisor, SpeechOptions};
 use std::collections::VecDeque;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -16,21 +19,13 @@ use tauri::{
     tray::{TrayIcon, TrayIconBuilder},
     AppHandle, Manager,
 };
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
 const TRAY_QUIT_ID: &str = "quit";
 const LIVENESS_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_LOOKAHEAD_SEGMENTS: usize = 2;
-const STARTUP_STREAMING_SAMPLE: &str = "SpeakIt is ready. \
-This is sentence two testing streaming synthesis. \
-Sentence three plays smoothly right after sentence two. \
-Dr. Smith verified version 3.5 works without gaps. \
-Sentence five continues the ten-sentence test. \
-Sentence six keeps the voice warm in memory. \
-Sentence seven checks punctuation and pacing. \
-Sentence eight prepares before seven finishes. \
-Sentence nine keeps audio flowing cleanly. \
-Sentence ten completes the streaming verification.";
+const TOOLTIP_ALERT_DURATION: Duration = Duration::from_secs(3);
 
 /// High-level speaking state used to drive hotkey toggle and tray tooltip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +44,10 @@ struct SpeechRuntime {
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
     queue: Arc<Mutex<VecDeque<String>>>,
+    tooltip_epoch: Arc<AtomicU64>,
+    capture_in_progress: Arc<AtomicBool>,
+    tray: TrayIcon,
+    app: AppHandle,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -65,14 +64,18 @@ impl SpeechRuntime {
         let state_worker = Arc::clone(&state);
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let queue_worker = Arc::clone(&queue);
+        let tooltip_epoch = Arc::new(AtomicU64::new(0));
+        let capture_in_progress = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<SpeechCmd>();
 
+        let app_worker = app.clone();
+        let tray_worker = tray.clone();
         let worker = thread::Builder::new()
             .name("speakit-speech".to_string())
             .spawn(move || {
                 run_speech_worker(
-                    app,
-                    tray,
+                    app_worker,
+                    tray_worker,
                     python_exe,
                     cfg,
                     player_worker,
@@ -88,8 +91,16 @@ impl SpeechRuntime {
             player,
             state,
             queue,
+            tooltip_epoch,
+            capture_in_progress,
+            tray,
+            app,
             worker: Some(worker),
         })
+    }
+
+    fn current_state(&self) -> SpeechState {
+        self.state.lock().map_or(SpeechState::Idle, |guard| *guard)
     }
 
     fn speak(&self, text: String) {
@@ -103,11 +114,42 @@ impl SpeechRuntime {
             q.clear();
         }
         let stop_ms = self.player.stop();
-        if let Ok(mut st) = self.state.lock() {
-            *st = SpeechState::Idle;
-        }
+        set_speaking_state(&self.app, &self.state, &self.tray, SpeechState::Idle);
         tracing::info!(stop_ms, "Playback stopped and queue cleared");
         stop_ms
+    }
+
+    fn handle_hotkey_pressed(&self) {
+        if self.current_state() == SpeechState::Speaking {
+            let _ = self.stop_speaking();
+            return;
+        }
+
+        if self
+            .capture_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+
+        let tx = self.tx.clone();
+        let app = self.app.clone();
+        let tray = self.tray.clone();
+        let state = Arc::clone(&self.state);
+        let tooltip_epoch = Arc::clone(&self.tooltip_epoch);
+        let capture_flag = Arc::clone(&self.capture_in_progress);
+
+        if let Err(err) = thread::Builder::new()
+            .name("speakit-capture".to_string())
+            .spawn(move || {
+                run_selection_capture(&app, &tray, &state, &tooltip_epoch, &tx);
+                capture_flag.store(false, Ordering::Release);
+            })
+        {
+            self.capture_in_progress.store(false, Ordering::Release);
+            tracing::error!(error = %err, "Failed to spawn selection capture thread");
+        }
     }
 
     fn shutdown(&mut self) {
@@ -125,6 +167,71 @@ impl Drop for SpeechRuntime {
     }
 }
 
+fn run_selection_capture(
+    app: &AppHandle,
+    tray: &TrayIcon,
+    state: &Arc<Mutex<SpeechState>>,
+    tooltip_epoch: &Arc<AtomicU64>,
+    tx: &Sender<SpeechCmd>,
+) {
+    let mut reader = match platform::create_selection_reader() {
+        Ok(r) => r,
+        Err(err) => {
+            tracing::error!(?err, "Failed to initialize selection reader");
+            return;
+        }
+    };
+
+    match reader.read_selection() {
+        Ok(SelectionOutcome::Text(text)) => {
+            tracing::info!(text_len = text.chars().count(), "Captured selected text");
+            if let Err(err) = tx.send(SpeechCmd::SpeakText(text)) {
+                tracing::error!(error = %err, "Failed to send captured text to speech worker");
+            }
+        }
+        Ok(SelectionOutcome::NoneSelected) => {
+            tracing::info!("No text selected");
+            show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "No text selected");
+        }
+        Err(SelectionError::ClipboardBusy) => {
+            tracing::error!("Clipboard busy");
+            show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "Clipboard busy");
+        }
+        Err(SelectionError::Other(err)) => {
+            tracing::error!(error = %err, "Selection capture failed");
+        }
+    }
+}
+
+fn show_temp_tooltip_detached(
+    app: &AppHandle,
+    tray: &TrayIcon,
+    state: &Arc<Mutex<SpeechState>>,
+    tooltip_epoch: &Arc<AtomicU64>,
+    message: &'static str,
+) {
+    let epoch = tooltip_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+    set_tray_tooltip(app, tray, message);
+
+    let app_c = app.clone();
+    let tray_c = tray.clone();
+    let state_c = Arc::clone(state);
+    let epoch_c = Arc::clone(tooltip_epoch);
+    let _ = thread::Builder::new()
+        .name("speakit-tooltip-reset".to_string())
+        .spawn(move || {
+            thread::sleep(TOOLTIP_ALERT_DURATION);
+            if epoch_c.load(Ordering::Acquire) == epoch {
+                let idle = state_c
+                    .lock()
+                    .map_or(true, |guard| *guard == SpeechState::Idle);
+                if idle {
+                    set_tray_tooltip(&app_c, &tray_c, "SpeakIt");
+                }
+            }
+        });
+}
+
 fn notify_user(app: &AppHandle, body: &str) {
     if let Err(err) = app
         .notification()
@@ -134,6 +241,17 @@ fn notify_user(app: &AppHandle, body: &str) {
         .show()
     {
         tracing::warn!(error = %err, "Failed to show tray notification");
+    }
+}
+
+fn set_tray_tooltip(app: &AppHandle, tray: &TrayIcon, tooltip: &'static str) {
+    let tray_handle = tray.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        if let Err(err) = tray_handle.set_tooltip(Some(tooltip)) {
+            tracing::debug!(error = %err, tooltip, "Tray tooltip update skipped");
+        }
+    }) {
+        tracing::debug!(error = %err, "Failed to schedule tray tooltip update");
     }
 }
 
@@ -150,14 +268,7 @@ fn set_speaking_state(
         SpeechState::Idle => "SpeakIt",
         SpeechState::Speaking => "SpeakIt: speaking",
     };
-    let tray_handle = tray.clone();
-    if let Err(err) = app.run_on_main_thread(move || {
-        if let Err(err) = tray_handle.set_tooltip(Some(tooltip)) {
-            tracing::warn!(error = %err, "Failed to update tray tooltip");
-        }
-    }) {
-        tracing::warn!(error = %err, "Failed to schedule tray tooltip update");
-    }
+    set_tray_tooltip(app, tray, tooltip);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,6 +479,37 @@ fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
     app_dir.join("voices").join(config::DEFAULT_VOICE_FILENAME)
 }
 
+fn register_global_hotkey(app: &tauri::App, hotkey_str: &str) {
+    let shortcut = match Shortcut::from_str(hotkey_str) {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::error!(hotkey = hotkey_str, error = %err, "Invalid hotkey");
+            notify_user(app.handle(), "Hotkey in use: change it in config.json");
+            return;
+        }
+    };
+
+    if let Err(err) = app
+        .global_shortcut()
+        .on_shortcut(shortcut, |app_handle, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Some(state) = app_handle.try_state::<Mutex<Option<SpeechRuntime>>>() {
+                    if let Ok(guard) = state.lock() {
+                        if let Some(runtime) = guard.as_ref() {
+                            runtime.handle_hotkey_pressed();
+                        }
+                    }
+                }
+            }
+        })
+    {
+        tracing::error!(hotkey = hotkey_str, error = %err, "Failed to register global hotkey");
+        notify_user(app.handle(), "Hotkey in use: change it in config.json");
+    } else {
+        tracing::info!(hotkey = hotkey_str, "Global hotkey registered");
+    }
+}
+
 /// Build and run the tray-only Tauri application.
 pub fn run() -> Result<(), Box<dyn Error>> {
     let app = tauri::Builder::default()
@@ -375,6 +517,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             tracing::info!("Second instance detected; keeping existing instance active");
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let app_dir = config::resolve_app_dir(
                 std::env::var_os("APPDATA").as_deref(),
@@ -406,6 +549,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
             };
 
+            let hotkey_str = loaded_cfg.hotkey.clone();
             let quit_item = MenuItemBuilder::with_id(TRAY_QUIT_ID, "Quit").build(app)?;
             let tray_menu = MenuBuilder::new(app).items(&[&quit_item]).build()?;
             let tray_icon = include_image!("icons/icon.png");
@@ -425,12 +569,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let resource_dir = app.path().resource_dir().ok();
             let python_exe =
                 PiperEngine::resolve_python_exe(resource_dir.as_deref(), Some(&app_dir));
-            let speak_startup = std::env::var_os("SPEAKIT_NO_STARTUP_SPEECH").is_none();
 
             match SpeechRuntime::start(app.handle().clone(), tray, python_exe, loaded_cfg) {
                 Ok(runtime) => {
-                    if speak_startup {
-                        runtime.speak(STARTUP_STREAMING_SAMPLE.to_string());
+                    if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {
+                        runtime.speak("SpeakIt is ready.".to_string());
                     }
                     app.manage(Mutex::new(Some(runtime)));
                 }
@@ -439,6 +582,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     notify_user(app.handle(), "Voice engine stopped");
                 }
             }
+
+            register_global_hotkey(app, &hotkey_str);
 
             tracing::info!("Tray icon initialized");
             Ok(())

@@ -1,9 +1,128 @@
+use crate::platform::{
+    capture_selection_with, sleep_fn_default, ClipboardBackend, ClipboardError, KeySimulator,
+    SelectionError, SelectionOutcome, SelectionReader,
+};
+use arboard::{Clipboard, Error as ArboardError};
+use enigo::{
+    Direction::{Click, Press, Release},
+    Enigo, Key, Keyboard, Settings,
+};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MODIFIER_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+const VK_SHIFT: i32 = 0x10;
+const VK_CONTROL: i32 = 0x11;
+const VK_MENU: i32 = 0x12;
+const VK_LWIN: i32 = 0x5B;
+const VK_RWIN: i32 = 0x5C;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetAsyncKeyState(vkey: i32) -> i16;
+}
 
 /// Hide the console window when spawning background helper processes on Windows.
 pub fn configure_hidden_process(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+fn any_modifier_pressed() -> bool {
+    let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN];
+    keys.iter().any(|&vk| {
+        // High-order bit indicates the key is currently held down.
+        let state = unsafe { GetAsyncKeyState(vk) };
+        (state as u16 & 0x8000) != 0
+    })
+}
+
+struct ArboardClipboard {
+    inner: Clipboard,
+}
+
+impl ArboardClipboard {
+    fn new() -> Result<Self, SelectionError> {
+        let inner = Clipboard::new()
+            .map_err(|err| SelectionError::Other(format!("Failed to open clipboard: {err}")))?;
+        Ok(Self { inner })
+    }
+}
+
+fn map_arboard_error(err: ArboardError) -> ClipboardError {
+    match err {
+        ArboardError::ClipboardOccupied => ClipboardError::Busy(err.to_string()),
+        other => ClipboardError::Other(other.to_string()),
+    }
+}
+
+impl ClipboardBackend for ArboardClipboard {
+    fn get_text(&mut self) -> Result<Option<String>, ClipboardError> {
+        match self.inner.get().text() {
+            Ok(text) => Ok(Some(text)),
+            Err(ArboardError::ContentNotAvailable) => Ok(None),
+            Err(err) => Err(map_arboard_error(err)),
+        }
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+        self.inner.set().text(text).map_err(map_arboard_error)
+    }
+}
+
+struct EnigoKeySimulator {
+    enigo: Enigo,
+}
+
+impl EnigoKeySimulator {
+    fn new() -> Result<Self, SelectionError> {
+        let enigo = Enigo::new(&Settings::default()).map_err(|err| {
+            SelectionError::Other(format!("Failed to init input simulator: {err}"))
+        })?;
+        Ok(Self { enigo })
+    }
+}
+
+impl KeySimulator for EnigoKeySimulator {
+    fn wait_modifiers_released(&mut self, max_wait: Duration) {
+        let start = Instant::now();
+        while any_modifier_pressed() && start.elapsed() < max_wait {
+            std::thread::sleep(MODIFIER_POLL_INTERVAL);
+        }
+    }
+
+    fn send_copy(&mut self) -> Result<(), String> {
+        self.enigo
+            .key(Key::Control, Press)
+            .map_err(|err| format!("Failed pressing Control: {err}"))?;
+        let click_res = self.enigo.key(Key::C, Click);
+        let rel_res = self.enigo.key(Key::Control, Release);
+        click_res.map_err(|err| format!("Failed clicking C: {err}"))?;
+        rel_res.map_err(|err| format!("Failed releasing Control: {err}"))?;
+        Ok(())
+    }
+}
+
+/// Windows implementation of `SelectionReader` using `arboard` and `enigo`.
+pub struct WindowsSelectionReader {
+    clipboard: ArboardClipboard,
+    keys: EnigoKeySimulator,
+}
+
+impl WindowsSelectionReader {
+    /// Construct a new Windows selection reader.
+    pub fn new() -> Result<Self, SelectionError> {
+        Ok(Self {
+            clipboard: ArboardClipboard::new()?,
+            keys: EnigoKeySimulator::new()?,
+        })
+    }
+}
+
+impl SelectionReader for WindowsSelectionReader {
+    fn read_selection(&mut self) -> Result<SelectionOutcome, SelectionError> {
+        capture_selection_with(&mut self.clipboard, &mut self.keys, sleep_fn_default)
+    }
 }
