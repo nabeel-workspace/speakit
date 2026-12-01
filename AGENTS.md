@@ -2,11 +2,11 @@
 Tray-only Windows app (Tauri 2 + Rust). Select text, press hotkey, hear it in a Piper voice.
 Docs: docs/GOAL.md, docs/SPEC.md, docs/PHASES.md, docs/ASSUMPTIONS.md. Read them first.
 
-## Commands (fill exact ones in Phase 1)
-- build: cargo build
-- test:  cargo test
-- lint:  cargo clippy -- -D warnings
-- fmt:   cargo fmt --check
+## Commands (Phase 1 exact commands from repo root)
+- build: cargo build --manifest-path src-tauri/Cargo.toml
+- test:  cargo test --manifest-path src-tauri/Cargo.toml
+- lint:  cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+- fmt:   cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
 ## Hard rules
 - Work on ONE phase at a time. Do not touch files outside the current phase.

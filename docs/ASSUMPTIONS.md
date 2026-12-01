@@ -75,7 +75,26 @@ Persistent Python worker spawned once (`9003.8 ms` startup + ONNX model load), t
 
 Warm synthesis latency (`405 ms` to `740 ms`) is well under the `1500 ms` target.
 
-### Open decision for Phase 1
+### High-quality voice check (requested by user)
 
-- **Voice selection:** waiting for user choice among `en_US-lessac-medium`, `en_US-amy-medium`, and `en_GB-alba-medium`.
-- **Additional crates implied by SPEC F1/F3/F4/2.2 (not explicitly listed in SPEC 2.2 table):** `tauri-plugin-single-instance` (`2.5.5`), `tauri-plugin-notification` (`2.8.1`), `serde` (`1.0.229`), `tracing-subscriber` (`0.3.23`), `tracing-appender` (`0.2.5`).
+Checked `python -m piper.download_voices`: `en_US-amy` only exists in `low` and `medium` (no `en_US-amy-high`). Available `high` English voices are `en_US-lessac-high`, `en_US-ljspeech-high`, `en_GB-cori-high`, `en_US-ryan-high`, and `en_US-libritts-high`.
+
+Generated 3-sentence samples for female `high` voices:
+- `en_US-lessac-high` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_US-lessac-high.wav` (`load=7276.5 ms`, `synth_3_sentences=6342.4 ms`)
+- `en_US-ljspeech-high` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_US-ljspeech-high.wav` (`load=5523.7 ms`, `synth_3_sentences=5911.1 ms`)
+- `en_GB-cori-high` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_GB-cori-high.wav` (`load=6178.8 ms`, `synth_3_sentences=5128.5 ms`)
+
+Warm worker single-sentence latency (`en_US-lessac-high`):
+- Worker ready: `5645.7 ms`
+- Run 1: `first_audio_ms = 1902.3 ms`
+- Run 2: `first_audio_ms = 1778.3 ms`
+- Run 3: `first_audio_ms = 1910.4 ms`
+
+Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778–1910 ms`), whereas `en_US-amy-medium` synthesized all 3 sentences in `1593.8 ms`.
+
+### Phase 0 Decisions (confirmed by user)
+
+- **Primary voice:** `en_US-amy-medium` (chosen for <1.5s latency and natural quality).
+- **Secondary alternative voice (manual `config.json` override only, never automatic fallback):** `en_GB-cori-high`.
+- **Phase 1 crates:** `tauri` (`2.13.0`, feature `tray-icon`), `tauri-build` (`2.8.0`), `tauri-plugin-single-instance` (`2.5.5`), `tracing` (`0.1.44`), `tracing-subscriber` (`0.3.23`), `tracing-appender` (`0.2.5`).
+- **Tray icon & minimal frontend:** `tauri.conf.json` sets `"windows": []` and `"frontendDist": "../dist"` with a blank placeholder `dist/index.html`. Tray icon is embedded via `include_bytes!("../icons/icon.png")` and Windows executable icon uses `icons/icon.ico`.
