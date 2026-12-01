@@ -3,6 +3,7 @@
 mod app;
 mod config;
 mod platform;
+mod sentences;
 mod speech;
 
 use std::ffi::OsStr;

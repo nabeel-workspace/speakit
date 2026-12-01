@@ -2,32 +2,37 @@ use crate::speech::AudioSegment;
 use rodio::buffer::SamplesBuffer;
 use rodio::{DeviceSinkBuilder, Player};
 use std::num::NonZero;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 enum PlayerCmd {
-    Play {
+    Enqueue {
+        gen_id: u64,
         segment: AudioSegment,
-        done: Sender<()>,
+        ack: Sender<()>,
     },
     Shutdown,
 }
 
-/// Thread-safe audio playback wrapper backed by `rodio` (`DeviceSinkBuilder` + `Player`).
+/// Thread-safe streaming audio playback controller backed by `rodio`.
 pub struct AudioPlayer {
     tx: Sender<PlayerCmd>,
-    active_player: Arc<Mutex<Option<Player>>>,
+    generation: Arc<AtomicU64>,
+    active_player: Arc<Mutex<Option<(u64, Player)>>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl AudioPlayer {
-    /// Initialize the default audio output sink and playback thread.
+    /// Initialize the default audio output sink and background audio worker thread.
     pub fn new() -> Result<Self, String> {
         let (tx, rx) = mpsc::channel::<PlayerCmd>();
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
-        let active_player: Arc<Mutex<Option<Player>>> = Arc::new(Mutex::new(None));
+        let generation = Arc::new(AtomicU64::new(1));
+        let generation_ref = Arc::clone(&generation);
+        let active_player: Arc<Mutex<Option<(u64, Player)>>> = Arc::new(Mutex::new(None));
         let active_player_ref = Arc::clone(&active_player);
 
         let worker = thread::Builder::new()
@@ -43,50 +48,58 @@ impl AudioPlayer {
                         return;
                     }
                 };
-                // Keep log quiet when sink drops on normal shutdown.
                 sink.log_on_drop(false);
 
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
-                        PlayerCmd::Play { segment, done } => {
+                        PlayerCmd::Enqueue {
+                            gen_id,
+                            segment,
+                            ack,
+                        } => {
+                            if generation_ref.load(Ordering::Acquire) != gen_id {
+                                let _ = ack.send(());
+                                continue;
+                            }
+
                             let Some(channels) = NonZero::new(segment.channels) else {
-                                let _ = done.send(());
+                                let _ = ack.send(());
                                 continue;
                             };
                             let Some(sample_rate) = NonZero::new(segment.sample_rate) else {
-                                let _ = done.send(());
+                                let _ = ack.send(());
                                 continue;
                             };
 
-                            let player = Player::connect_new(sink.mixer());
                             let source = SamplesBuffer::new(channels, sample_rate, segment.samples);
-                            player.append(source);
 
                             if let Ok(mut guard) = active_player_ref.lock() {
-                                *guard = Some(player);
-                            } else {
-                                let _ = done.send(());
-                                continue;
-                            }
-
-                            // Poll briefly so `stop()` can lock and stop the player immediately.
-                            loop {
-                                let finished = active_player_ref
-                                    .lock()
-                                    .map(|guard| guard.as_ref().is_none_or(Player::empty))
-                                    .unwrap_or(true);
-                                if finished {
-                                    break;
+                                if generation_ref.load(Ordering::Acquire) == gen_id {
+                                    let needs_new = match guard.as_ref() {
+                                        Some((active_gen, _)) => *active_gen != gen_id,
+                                        None => true,
+                                    };
+                                    if needs_new {
+                                        if let Some((_, old_player)) = guard.take() {
+                                            old_player.stop();
+                                        }
+                                        let player = Player::connect_new(sink.mixer());
+                                        player.append(source);
+                                        *guard = Some((gen_id, player));
+                                    } else if let Some((_, player)) = guard.as_ref() {
+                                        player.append(source);
+                                    }
                                 }
-                                thread::sleep(Duration::from_millis(15));
                             }
-
-                            if let Ok(mut guard) = active_player_ref.lock() {
-                                *guard = None;
-                            }
-                            let _ = done.send(());
+                            let _ = ack.send(());
                         }
                         PlayerCmd::Shutdown => break,
+                    }
+                }
+
+                if let Ok(mut guard) = active_player_ref.lock() {
+                    if let Some((_, player)) = guard.take() {
+                        player.stop();
                     }
                 }
             })
@@ -95,6 +108,7 @@ impl AudioPlayer {
         match init_rx.recv() {
             Ok(Ok(())) => Ok(Self {
                 tx,
+                generation,
                 active_player,
                 worker: Some(worker),
             }),
@@ -103,32 +117,72 @@ impl AudioPlayer {
         }
     }
 
-    /// Play one audio segment synchronously until completion or `stop()`.
-    pub fn play_blocking(&self, segment: AudioSegment) -> Result<(), String> {
-        let (done_tx, done_rx) = mpsc::channel();
-        self.tx
-            .send(PlayerCmd::Play {
-                segment,
-                done: done_tx,
-            })
-            .map_err(|err| format!("Audio thread unreachable: {err}"))?;
-        done_rx
-            .recv()
-            .map_err(|err| format!("Audio playback interrupted: {err}"))
+    /// Start a new playback generation, cancelling any older queued segments.
+    pub fn begin_session(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// Immediately halt any currently playing audio.
-    pub fn stop(&self) {
+    /// Return the currently active generation identifier.
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Append a synthesized segment to the active player queue for `gen_id` without blocking playback.
+    pub fn enqueue(&self, gen_id: u64, segment: AudioSegment) -> Result<(), String> {
+        if self.generation.load(Ordering::Acquire) != gen_id {
+            return Ok(());
+        }
+        let (ack_tx, ack_rx) = mpsc::channel();
+        self.tx
+            .send(PlayerCmd::Enqueue {
+                gen_id,
+                segment,
+                ack: ack_tx,
+            })
+            .map_err(|err| format!("Audio thread unreachable: {err}"))?;
+        let _ = ack_rx.recv();
+        Ok(())
+    }
+
+    /// Number of audio sources currently queued or playing for `gen_id`.
+    pub fn queued_len(&self, gen_id: u64) -> usize {
+        self.active_player
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard
+                    .as_ref()
+                    .filter(|(active_gen, _)| *active_gen == gen_id)
+                    .map(|(_, player)| player.len())
+            })
+            .unwrap_or(0)
+    }
+
+    /// Block until all queued segments for `gen_id` finish playing or `stop()` cancels the session.
+    pub fn wait_until_finished(&self, gen_id: u64) {
+        loop {
+            if self.generation.load(Ordering::Acquire) != gen_id {
+                break;
+            }
+            if self.queued_len(gen_id) == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    /// Immediately stop playback and invalidate any in-flight generation. Returns stop duration in ms.
+    pub fn stop(&self) -> u64 {
         let start = Instant::now();
+        self.generation.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.active_player.lock() {
-            if let Some(player) = guard.take() {
+            if let Some((_, player)) = guard.take() {
                 player.stop();
             }
         }
-        tracing::debug!(
-            stop_ms = start.elapsed().as_millis() as u64,
-            "Audio playback stopped"
-        );
+        let stop_ms = start.elapsed().as_millis() as u64;
+        tracing::debug!(stop_ms, "Audio playback stopped");
+        stop_ms
     }
 
     /// Stop playback and join the audio worker thread.
@@ -144,5 +198,39 @@ impl AudioPlayer {
 impl Drop for AudioPlayer {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn stop_completes_under_300ms_and_cancels_generation() {
+        let Ok(mut player) = AudioPlayer::new() else {
+            return;
+        };
+
+        let gen1 = player.begin_session();
+        // 2 seconds of silence at 22050 Hz.
+        let segment = AudioSegment {
+            sample_rate: 22_050,
+            channels: 1,
+            samples: vec![0.0; 44_100],
+        };
+        player.enqueue(gen1, segment.clone()).expect("enqueue 1");
+        player.enqueue(gen1, segment).expect("enqueue 2");
+        assert!(player.queued_len(gen1) >= 1);
+
+        let t0 = Instant::now();
+        let stop_ms = player.stop();
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        assert!(stop_ms < 300, "stop_ms was {stop_ms}");
+        assert!(elapsed_ms < 300, "elapsed_ms was {elapsed_ms}");
+        assert_ne!(player.current_generation(), gen1);
+        assert_eq!(player.queued_len(gen1), 0);
+
+        player.shutdown();
     }
 }

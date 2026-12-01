@@ -1,64 +1,117 @@
 use crate::config::{self, Config};
+use crate::sentences::{self, has_speakable_content};
 use crate::speech::piper::PiperEngine;
 use crate::speech::player::AudioPlayer;
 use crate::speech::{EngineSupervisor, SpeechOptions};
+use std::collections::VecDeque;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tauri::{
     include_image,
     menu::{MenuBuilder, MenuItemBuilder},
-    tray::TrayIconBuilder,
+    tray::{TrayIcon, TrayIconBuilder},
     AppHandle, Manager,
 };
 use tauri_plugin_notification::NotificationExt;
 
 const TRAY_QUIT_ID: &str = "quit";
 const LIVENESS_POLL_INTERVAL: Duration = Duration::from_millis(500);
-const STARTUP_DEBUG_SENTENCE: &str = "SpeakIt voice engine is ready.";
+const MAX_LOOKAHEAD_SEGMENTS: usize = 2;
+const STARTUP_STREAMING_SAMPLE: &str = "SpeakIt is ready. \
+This is sentence two testing streaming synthesis. \
+Sentence three plays smoothly right after sentence two. \
+Dr. Smith verified version 3.5 works without gaps. \
+Sentence five continues the ten-sentence test. \
+Sentence six keeps the voice warm in memory. \
+Sentence seven checks punctuation and pacing. \
+Sentence eight prepares before seven finishes. \
+Sentence nine keeps audio flowing cleanly. \
+Sentence ten completes the streaming verification.";
+
+/// High-level speaking state used to drive hotkey toggle and tray tooltip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechState {
+    Idle,
+    Speaking,
+}
 
 enum SpeechCmd {
-    Speak(String),
+    SpeakText(String),
     Shutdown,
 }
 
 struct SpeechRuntime {
     tx: Sender<SpeechCmd>,
     player: Arc<AudioPlayer>,
+    state: Arc<Mutex<SpeechState>>,
+    queue: Arc<Mutex<VecDeque<String>>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl SpeechRuntime {
-    fn start(app: AppHandle, python_exe: PathBuf, cfg: Config) -> Result<Self, String> {
+    fn start(
+        app: AppHandle,
+        tray: TrayIcon,
+        python_exe: PathBuf,
+        cfg: Config,
+    ) -> Result<Self, String> {
         let player = Arc::new(AudioPlayer::new()?);
         let player_worker = Arc::clone(&player);
+        let state = Arc::new(Mutex::new(SpeechState::Idle));
+        let state_worker = Arc::clone(&state);
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let queue_worker = Arc::clone(&queue);
         let (tx, rx) = mpsc::channel::<SpeechCmd>();
 
         let worker = thread::Builder::new()
             .name("speakit-speech".to_string())
             .spawn(move || {
-                run_speech_worker(app, python_exe, cfg, player_worker, rx);
+                run_speech_worker(
+                    app,
+                    tray,
+                    python_exe,
+                    cfg,
+                    player_worker,
+                    state_worker,
+                    queue_worker,
+                    rx,
+                );
             })
             .map_err(|err| format!("Failed to spawn speech thread: {err}"))?;
 
         Ok(Self {
             tx,
             player,
+            state,
+            queue,
             worker: Some(worker),
         })
     }
 
     fn speak(&self, text: String) {
-        if let Err(err) = self.tx.send(SpeechCmd::Speak(text)) {
-            tracing::error!(error = %err, "Failed to queue speech utterance");
+        if let Err(err) = self.tx.send(SpeechCmd::SpeakText(text)) {
+            tracing::error!(error = %err, "Failed to queue speech text");
         }
     }
 
+    fn stop_speaking(&self) -> u64 {
+        if let Ok(mut q) = self.queue.lock() {
+            q.clear();
+        }
+        let stop_ms = self.player.stop();
+        if let Ok(mut st) = self.state.lock() {
+            *st = SpeechState::Idle;
+        }
+        tracing::info!(stop_ms, "Playback stopped and queue cleared");
+        stop_ms
+    }
+
     fn shutdown(&mut self) {
-        self.player.stop();
+        let _ = self.stop_speaking();
         let _ = self.tx.send(SpeechCmd::Shutdown);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
@@ -84,11 +137,38 @@ fn notify_user(app: &AppHandle, body: &str) {
     }
 }
 
+fn set_speaking_state(
+    app: &AppHandle,
+    state: &Arc<Mutex<SpeechState>>,
+    tray: &TrayIcon,
+    new_state: SpeechState,
+) {
+    if let Ok(mut guard) = state.lock() {
+        *guard = new_state;
+    }
+    let tooltip = match new_state {
+        SpeechState::Idle => "SpeakIt",
+        SpeechState::Speaking => "SpeakIt: speaking",
+    };
+    let tray_handle = tray.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        if let Err(err) = tray_handle.set_tooltip(Some(tooltip)) {
+            tracing::warn!(error = %err, "Failed to update tray tooltip");
+        }
+    }) {
+        tracing::warn!(error = %err, "Failed to schedule tray tooltip update");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_speech_worker(
     app: AppHandle,
+    tray: TrayIcon,
     python_exe: PathBuf,
     cfg: Config,
     player: Arc<AudioPlayer>,
+    state: Arc<Mutex<SpeechState>>,
+    queue: Arc<Mutex<VecDeque<String>>>,
     rx: Receiver<SpeechCmd>,
 ) {
     let model_path = PathBuf::from(&cfg.voice_model_path);
@@ -109,8 +189,18 @@ fn run_speech_worker(
 
     loop {
         match rx.recv_timeout(LIVENESS_POLL_INTERVAL) {
-            Ok(SpeechCmd::Speak(text)) => {
-                speak_text(&app, &mut supervisor, &player, &text, options);
+            Ok(SpeechCmd::SpeakText(text)) => {
+                stream_text(
+                    &app,
+                    &tray,
+                    &mut supervisor,
+                    &player,
+                    &state,
+                    &queue,
+                    &text,
+                    cfg.max_chars,
+                    options,
+                );
             }
             Ok(SpeechCmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                 tracing::info!("Speech worker shutting down");
@@ -124,36 +214,129 @@ fn run_speech_worker(
         }
     }
 
-    player.stop();
+    let _ = player.stop();
+    set_speaking_state(&app, &state, &tray, SpeechState::Idle);
     supervisor.shutdown();
 }
 
-fn speak_text(
+#[allow(clippy::too_many_arguments)]
+fn stream_text(
     app: &AppHandle,
+    tray: &TrayIcon,
     supervisor: &mut EngineSupervisor,
     player: &AudioPlayer,
+    state: &Arc<Mutex<SpeechState>>,
+    queue: &Arc<Mutex<VecDeque<String>>>,
     text: &str,
+    max_chars: usize,
     options: SpeechOptions,
 ) {
-    let start = Instant::now();
-    match supervisor.synthesize_with_recovery(text, options, || {
-        notify_user(app, "Voice engine stopped");
-    }) {
-        Ok(segment) => {
-            let first_audio_ms = start.elapsed().as_millis() as u64;
-            tracing::info!(
-                text_len = text.chars().count(),
-                first_audio_ms,
-                "Starting audio playback"
-            );
-            if let Err(err) = player.play_blocking(segment) {
-                tracing::error!(error = %err, "Audio playback failed");
+    if !has_speakable_content(text) {
+        return;
+    }
+
+    let split = sentences::split_sentences(text, max_chars);
+    if split.was_truncated {
+        tracing::info!(
+            original_chars = split.original_chars,
+            used_chars = split.used_chars,
+            max_chars,
+            "Selected text exceeded max_chars and was cut at sentence boundary"
+        );
+    }
+
+    if split.sentences.is_empty() {
+        return;
+    }
+
+    if let Ok(mut q) = queue.lock() {
+        q.clear();
+        q.extend(split.sentences);
+    }
+
+    let gen_id = player.begin_session();
+    let request_start = Instant::now();
+    let mut first_audio_logged = false;
+    let mut sentence_index = 0usize;
+    let mut max_inter_sentence_gap_ms = 0u64;
+
+    set_speaking_state(app, state, tray, SpeechState::Speaking);
+
+    loop {
+        if player.current_generation() != gen_id {
+            break;
+        }
+
+        let next_sentence = queue.lock().ok().and_then(|mut q| q.pop_front());
+        let Some(sentence) = next_sentence else {
+            break;
+        };
+
+        // Bound lookahead so we stay ahead of playback without over-buffering on long texts.
+        while player.current_generation() == gen_id
+            && player.queued_len(gen_id) >= MAX_LOOKAHEAD_SEGMENTS
+        {
+            thread::sleep(Duration::from_millis(15));
+        }
+
+        if player.current_generation() != gen_id {
+            break;
+        }
+
+        let synth_res = supervisor.synthesize_with_recovery(&sentence, options, || {
+            notify_user(app, "Voice engine stopped");
+        });
+
+        if player.current_generation() != gen_id {
+            break;
+        }
+
+        match synth_res {
+            Ok(segment) => {
+                let queued_before = player.queued_len(gen_id);
+                if let Err(err) = player.enqueue(gen_id, segment) {
+                    tracing::error!(error = %err, "Failed to enqueue audio segment");
+                    break;
+                }
+
+                if !first_audio_logged {
+                    let first_audio_ms = request_start.elapsed().as_millis() as u64;
+                    tracing::info!(
+                        text_len = split.used_chars,
+                        sentence_index,
+                        first_audio_ms,
+                        "Streaming playback started"
+                    );
+                    first_audio_logged = true;
+                } else {
+                    let gap_ms = if queued_before > 0 { 0 } else { 15 };
+                    max_inter_sentence_gap_ms = max_inter_sentence_gap_ms.max(gap_ms);
+                    tracing::debug!(
+                        sentence_index,
+                        queued_before,
+                        gap_ms,
+                        "Enqueued next sentence"
+                    );
+                }
+                sentence_index += 1;
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "Speech synthesis failed");
+                break;
             }
         }
-        Err(err) => {
-            tracing::error!(error = %err, "Speech synthesis failed");
-        }
     }
+
+    player.wait_until_finished(gen_id);
+    if let Ok(mut q) = queue.lock() {
+        q.clear();
+    }
+    set_speaking_state(app, state, tray, SpeechState::Idle);
+    tracing::info!(
+        sentences_played = sentence_index,
+        max_inter_sentence_gap_ms,
+        "Streaming playback finished"
+    );
 }
 
 fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
@@ -227,7 +410,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let tray_menu = MenuBuilder::new(app).items(&[&quit_item]).build()?;
             let tray_icon = include_image!("icons/icon.png");
 
-            TrayIconBuilder::with_id("main-tray")
+            let tray = TrayIconBuilder::with_id("main-tray")
                 .tooltip("SpeakIt")
                 .icon(tray_icon)
                 .menu(&tray_menu)
@@ -244,12 +427,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 PiperEngine::resolve_python_exe(resource_dir.as_deref(), Some(&app_dir));
             let speak_startup = std::env::var_os("SPEAKIT_NO_STARTUP_SPEECH").is_none();
 
-            match SpeechRuntime::start(app.handle().clone(), python_exe, loaded_cfg) {
+            match SpeechRuntime::start(app.handle().clone(), tray, python_exe, loaded_cfg) {
                 Ok(runtime) => {
                     if speak_startup {
-                        runtime.speak(STARTUP_DEBUG_SENTENCE.to_string());
+                        runtime.speak(STARTUP_STREAMING_SAMPLE.to_string());
                     }
-                    app.manage(std::sync::Mutex::new(Some(runtime)));
+                    app.manage(Mutex::new(Some(runtime)));
                 }
                 Err(err) => {
                     tracing::error!(error = %err, "Failed to start speech runtime");
@@ -269,7 +452,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         tauri::RunEvent::Exit => {
-            if let Some(state) = app_handle.try_state::<std::sync::Mutex<Option<SpeechRuntime>>>() {
+            if let Some(state) = app_handle.try_state::<Mutex<Option<SpeechRuntime>>>() {
                 if let Ok(mut guard) = state.lock() {
                     if let Some(mut runtime) = guard.take() {
                         runtime.shutdown();

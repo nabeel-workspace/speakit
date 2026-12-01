@@ -114,3 +114,10 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Piper worker script:** `piper_worker.py` is embedded via `include_str!` and launched with `python -u -c` (overridable via `SPEAKIT_PYTHON` env var or bundled venv). Protocol: startup outputs 8-byte little-endian `(sample_rate: u32, channels: u32)`; each request is one JSON line `{"text", "length_scale", "volume"}`; response is length-prefixed `<I` 16-bit signed PCM chunks terminated by `0`.
 - **Windows child process hiding:** `CREATE_NO_WINDOW` (`0x0800_0000`) is isolated in `platform/windows.rs` so spawning the Python Piper worker never flashes a console window.
 - **Voice asset location in dev:** `en_US-amy-medium.onnx` and `en_US-amy-medium.onnx.json` are placed in `src-tauri/voices/` (`*.onnx` gitignored to keep repository history small).
+
+### Phase 4 Decisions (Sentence Splitting & Streaming)
+
+- **Long-sentence wrapping:** A single sentence without punctuation or line breaks longer than `400` characters is split at the nearest word boundary (comma/semicolon/space) so synthesis stays responsive while keeping normal sentences intact.
+- **`max_chars` cut rule:** Input exceeding `max_chars` is cut at the last sentence end within `max_chars` (or at a word boundary within `max_chars` if even the first sentence exceeds `max_chars`).
+- **Gapless streaming:** Sentences are synthesized sequentially on `speakit-speech` with bounded lookahead (`<= 2` buffered segments in `rodio::Player`) and appended directly to the active `rodio::Player` queue so sentence `N+1` is generated while sentence `N` plays.
+- **Fast stop:** Calling `stop()` increments an `AtomicU64` generation counter, clears the sentence queue, and calls `rodio::Player::stop()`, discarding any in-flight synthesis result for the cancelled generation.
