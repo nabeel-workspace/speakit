@@ -35,7 +35,7 @@ pub enum SpeechState {
 }
 
 enum SpeechCmd {
-    SpeakText(String),
+    SpeakText { text: String, started_at: Instant },
     Shutdown,
 }
 
@@ -46,6 +46,7 @@ struct SpeechRuntime {
     queue: Arc<Mutex<VecDeque<String>>>,
     tooltip_epoch: Arc<AtomicU64>,
     capture_in_progress: Arc<AtomicBool>,
+    engine_failed: Arc<AtomicBool>,
     tray: TrayIcon,
     app: AppHandle,
     worker: Option<JoinHandle<()>>,
@@ -66,6 +67,8 @@ impl SpeechRuntime {
         let queue_worker = Arc::clone(&queue);
         let tooltip_epoch = Arc::new(AtomicU64::new(0));
         let capture_in_progress = Arc::new(AtomicBool::new(false));
+        let engine_failed = Arc::new(AtomicBool::new(false));
+        let engine_failed_worker = Arc::clone(&engine_failed);
         let (tx, rx) = mpsc::channel::<SpeechCmd>();
 
         let app_worker = app.clone();
@@ -81,6 +84,7 @@ impl SpeechRuntime {
                     player_worker,
                     state_worker,
                     queue_worker,
+                    engine_failed_worker,
                     rx,
                 );
             })
@@ -93,6 +97,7 @@ impl SpeechRuntime {
             queue,
             tooltip_epoch,
             capture_in_progress,
+            engine_failed,
             tray,
             app,
             worker: Some(worker),
@@ -104,7 +109,10 @@ impl SpeechRuntime {
     }
 
     fn speak(&self, text: String) {
-        if let Err(err) = self.tx.send(SpeechCmd::SpeakText(text)) {
+        if let Err(err) = self.tx.send(SpeechCmd::SpeakText {
+            text,
+            started_at: Instant::now(),
+        }) {
             tracing::error!(error = %err, "Failed to queue speech text");
         }
     }
@@ -120,8 +128,16 @@ impl SpeechRuntime {
     }
 
     fn handle_hotkey_pressed(&self) {
+        let hotkey_pressed_at = Instant::now();
+
         if self.current_state() == SpeechState::Speaking {
             let _ = self.stop_speaking();
+            return;
+        }
+
+        if self.engine_failed.load(Ordering::Acquire) {
+            tracing::error!("Voice engine stopped; ignoring hotkey read request");
+            notify_user(&self.app, "Voice engine stopped");
             return;
         }
 
@@ -143,7 +159,7 @@ impl SpeechRuntime {
         if let Err(err) = thread::Builder::new()
             .name("speakit-capture".to_string())
             .spawn(move || {
-                run_selection_capture(&app, &tray, &state, &tooltip_epoch, &tx);
+                run_selection_capture(&app, &tray, &state, &tooltip_epoch, &tx, hotkey_pressed_at);
                 capture_flag.store(false, Ordering::Release);
             })
         {
@@ -173,6 +189,7 @@ fn run_selection_capture(
     state: &Arc<Mutex<SpeechState>>,
     tooltip_epoch: &Arc<AtomicU64>,
     tx: &Sender<SpeechCmd>,
+    hotkey_pressed_at: Instant,
 ) {
     let mut reader = match platform::create_selection_reader() {
         Ok(r) => r,
@@ -184,9 +201,18 @@ fn run_selection_capture(
 
     match reader.read_selection() {
         Ok(SelectionOutcome::Text(text)) => {
-            tracing::info!(text_len = text.chars().count(), "Captured selected text");
-            if let Err(err) = tx.send(SpeechCmd::SpeakText(text)) {
+            let capture_ms = hotkey_pressed_at.elapsed().as_millis() as u64;
+            tracing::info!(
+                text_len = text.chars().count(),
+                capture_ms,
+                "Captured selected text"
+            );
+            if let Err(err) = tx.send(SpeechCmd::SpeakText {
+                text,
+                started_at: hotkey_pressed_at,
+            }) {
                 tracing::error!(error = %err, "Failed to send captured text to speech worker");
+                notify_user(app, "Voice engine stopped");
             }
         }
         Ok(SelectionOutcome::NoneSelected) => {
@@ -280,6 +306,7 @@ fn run_speech_worker(
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
     queue: Arc<Mutex<VecDeque<String>>>,
+    engine_failed: Arc<AtomicBool>,
     rx: Receiver<SpeechCmd>,
 ) {
     let model_path = PathBuf::from(&cfg.voice_model_path);
@@ -287,6 +314,7 @@ fn run_speech_worker(
         Ok(engine) => engine,
         Err(err) => {
             tracing::error!(error = %err, "Voice engine stopped");
+            engine_failed.store(true, Ordering::Release);
             notify_user(&app, "Voice engine stopped");
             return;
         }
@@ -300,7 +328,7 @@ fn run_speech_worker(
 
     loop {
         match rx.recv_timeout(LIVENESS_POLL_INTERVAL) {
-            Ok(SpeechCmd::SpeakText(text)) => {
+            Ok(SpeechCmd::SpeakText { text, started_at }) => {
                 stream_text(
                     &app,
                     &tray,
@@ -308,9 +336,11 @@ fn run_speech_worker(
                     &player,
                     &state,
                     &queue,
+                    &engine_failed,
                     &text,
                     cfg.max_chars,
                     options,
+                    started_at,
                 );
             }
             Ok(SpeechCmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
@@ -318,9 +348,11 @@ fn run_speech_worker(
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {
-                let _ = supervisor.check_alive_or_recover(|| {
+                if !supervisor.check_alive_or_recover(|| {
                     notify_user(&app, "Voice engine stopped");
-                });
+                }) {
+                    engine_failed.store(true, Ordering::Release);
+                }
             }
         }
     }
@@ -338,9 +370,11 @@ fn stream_text(
     player: &AudioPlayer,
     state: &Arc<Mutex<SpeechState>>,
     queue: &Arc<Mutex<VecDeque<String>>>,
+    engine_failed: &Arc<AtomicBool>,
     text: &str,
     max_chars: usize,
     options: SpeechOptions,
+    request_start: Instant,
 ) {
     if !has_speakable_content(text) {
         return;
@@ -366,7 +400,6 @@ fn stream_text(
     }
 
     let gen_id = player.begin_session();
-    let request_start = Instant::now();
     let mut first_audio_logged = false;
     let mut sentence_index = 0usize;
     let mut max_inter_sentence_gap_ms = 0u64;
@@ -433,6 +466,9 @@ fn stream_text(
             }
             Err(err) => {
                 tracing::error!(error = %err, "Speech synthesis failed");
+                if matches!(err, crate::speech::EngineError::Dead(_)) {
+                    engine_failed.store(true, Ordering::Release);
+                }
                 break;
             }
         }

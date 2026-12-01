@@ -371,4 +371,42 @@ mod tests {
         engine.shutdown();
         assert!(!engine.is_alive());
     }
+
+    #[test]
+    fn piper_five_runs_three_sentences_measure_first_audio_ms() {
+        let model = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("voices")
+            .join("en_US-amy-medium.onnx");
+        if !model.is_file() {
+            return;
+        }
+
+        let py = PiperEngine::resolve_python_exe(None, None);
+        let mut engine = PiperEngine::start(py, model).expect("start PiperEngine");
+        let opts = SpeechOptions {
+            length_scale: 1.0,
+            volume: 1.0,
+        };
+        let selection = "First sentence starts right away. \
+                         Second sentence keeps the voice steady. \
+                         Third sentence completes the three-sentence check.";
+
+        for run in 1..=5 {
+            let t0 = Instant::now();
+            let split = crate::sentences::split_sentences(selection, 20_000);
+            assert_eq!(split.sentences.len(), 3);
+            let first_seg = engine
+                .synthesize(&split.sentences[0], opts)
+                .expect("synthesize first sentence");
+            let first_audio_ms = t0.elapsed().as_millis() as u64;
+            println!("THREE_SENTENCE_RUN {run}: first_audio_ms={first_audio_ms}");
+            assert!(!first_seg.samples.is_empty());
+            assert!(
+                first_audio_ms < 1500,
+                "first_audio_ms exceeded 1500ms: {first_audio_ms}"
+            );
+        }
+
+        engine.shutdown();
+    }
 }
