@@ -98,3 +98,12 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Secondary alternative voice (manual `config.json` override only, never automatic fallback):** `en_GB-cori-high`.
 - **Phase 1 crates:** `tauri` (`2.13.0`, feature `tray-icon`), `tauri-build` (`2.8.0`), `tauri-plugin-single-instance` (`2.5.5`), `tracing` (`0.1.44`), `tracing-subscriber` (`0.3.23`), `tracing-appender` (`0.2.5`).
 - **Tray icon & minimal frontend:** `tauri.conf.json` sets `"windows": []` and `"frontendDist": "../dist"` with a blank placeholder `dist/index.html`. Tray icon is embedded via `include_bytes!("../icons/icon.png")` and Windows executable icon uses `icons/icon.ico`.
+
+### Phase 2 Decisions (Config)
+
+- **Config location:** `%APPDATA%\SpeakIt\config.json` (same base app directory as `logs/`).
+- **Default `voice_model_path`:** resolves to `<resource_dir>/voices/en_US-amy-medium.onnx` when present, otherwise `%APPDATA%\SpeakIt\voices\en_US-amy-medium.onnx`.
+- **Piper speed mapping:** `length_scale = 1.0 / speed` (`speed` in `0.5..=2.0`, so `speed = 2.0` -> `length_scale = 0.5` faster speech; `speed = 0.5` -> `length_scale = 2.0` slower speech).
+- **`max_chars` minimum:** positive integer (`>= 1`, default `20000`).
+- **Field-level validation:** `config.json` is parsed via `serde_json::Value` object inspection so one invalid field (wrong type or out of range) falls back to that field's default only, logs a warning, and triggers one startup notification without discarding other valid fields.
+- **Hotkey validation:** `tauri_plugin_global_shortcut::Shortcut::from_str` validates the configured `hotkey` string directly against Tauri's shortcut parser.

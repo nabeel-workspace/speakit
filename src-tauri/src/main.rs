@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod config;
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -10,11 +11,7 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 
 fn resolve_log_dir(appdata: Option<&OsStr>, local_appdata: Option<&OsStr>) -> PathBuf {
-    let base = appdata
-        .or(local_appdata)
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("SpeakIt").join("logs")
+    config::resolve_app_dir(appdata, local_appdata).join("logs")
 }
 
 fn init_logging() -> Result<(WorkerGuard, PathBuf), String> {

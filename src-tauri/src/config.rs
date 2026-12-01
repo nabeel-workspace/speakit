@@ -1,0 +1,498 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use tauri_plugin_global_shortcut::Shortcut;
+
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+R";
+pub const DEFAULT_VOICE_FILENAME: &str = "en_US-amy-medium.onnx";
+pub const DEFAULT_SPEED: f64 = 1.0;
+pub const MIN_SPEED: f64 = 0.5;
+pub const MAX_SPEED: f64 = 2.0;
+pub const DEFAULT_VOLUME: f64 = 1.0;
+pub const MIN_VOLUME: f64 = 0.0;
+pub const MAX_VOLUME: f64 = 1.5;
+pub const DEFAULT_MAX_CHARS: usize = 20_000;
+
+/// Application configuration loaded from `%APPDATA%\SpeakIt\config.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Config {
+    pub hotkey: String,
+    pub voice_model_path: String,
+    pub speed: f64,
+    pub volume: f64,
+    pub max_chars: usize,
+}
+
+/// Result of loading and validating `config.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigLoadOutcome {
+    pub config: Config,
+    pub warnings: Vec<String>,
+    pub created_default_file: bool,
+}
+
+impl Config {
+    /// Build a default configuration pointing to `default_voice_path`.
+    pub fn default_with_voice(default_voice_path: &Path) -> Self {
+        Self {
+            hotkey: DEFAULT_HOTKEY.to_string(),
+            voice_model_path: default_voice_path.to_string_lossy().into_owned(),
+            speed: DEFAULT_SPEED,
+            volume: DEFAULT_VOLUME,
+            max_chars: DEFAULT_MAX_CHARS,
+        }
+    }
+
+    /// Convert user-facing speed (0.5..=2.0, higher is faster) to Piper's `length_scale`.
+    pub fn piper_length_scale(&self) -> f32 {
+        (1.0 / self.speed) as f32
+    }
+}
+
+/// Return true if `hotkey` parses cleanly as a global shortcut.
+pub fn is_valid_hotkey(hotkey: &str) -> bool {
+    let trimmed = hotkey.trim();
+    !trimmed.is_empty() && Shortcut::from_str(trimmed).is_ok()
+}
+
+/// Resolve the base `%APPDATA%\SpeakIt` directory, falling back to `LOCALAPPDATA` or temp.
+pub fn resolve_app_dir(
+    appdata: Option<&std::ffi::OsStr>,
+    local_appdata: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    let base = appdata
+        .or(local_appdata)
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("SpeakIt")
+}
+
+/// Load `config_path` or create it with defaults if missing, validating every field.
+pub fn load_or_create(
+    config_path: &Path,
+    default_voice_path: &Path,
+) -> Result<ConfigLoadOutcome, String> {
+    let defaults = Config::default_with_voice(default_voice_path);
+
+    if !config_path.exists() {
+        if let Some(parent) = config_path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                format!(
+                    "Failed to create config directory {}: {err}",
+                    parent.display()
+                )
+            })?;
+        }
+        let json = serde_json::to_string_pretty(&defaults)
+            .map_err(|err| format!("Failed to serialize default config: {err}"))?;
+        fs::write(config_path, json).map_err(|err| {
+            format!(
+                "Failed to write default config {}: {err}",
+                config_path.display()
+            )
+        })?;
+
+        let mut warnings = Vec::new();
+        if !default_voice_path.is_file() {
+            let msg = format!(
+                "Default voice model file does not exist: {}",
+                default_voice_path.display()
+            );
+            tracing::warn!("{msg}");
+            warnings.push(msg);
+        }
+
+        return Ok(ConfigLoadOutcome {
+            config: defaults,
+            warnings,
+            created_default_file: true,
+        });
+    }
+
+    let raw = fs::read_to_string(config_path)
+        .map_err(|err| format!("Failed to read config {}: {err}", config_path.display()))?;
+
+    let parsed: Value = match serde_json::from_str(&raw) {
+        Ok(val) => val,
+        Err(err) => {
+            let msg = format!("Invalid config.json ({err}); using defaults");
+            tracing::warn!("{msg}");
+            return Ok(ConfigLoadOutcome {
+                config: defaults,
+                warnings: vec![msg],
+                created_default_file: false,
+            });
+        }
+    };
+
+    let Some(map) = parsed.as_object() else {
+        let msg = "config.json root must be a JSON object; using defaults".to_string();
+        tracing::warn!("{msg}");
+        return Ok(ConfigLoadOutcome {
+            config: defaults,
+            warnings: vec![msg],
+            created_default_file: false,
+        });
+    };
+
+    let mut config = defaults;
+    let mut warnings = Vec::new();
+
+    if let Some(val) = map.get("hotkey") {
+        match val.as_str() {
+            Some(s) if is_valid_hotkey(s) => {
+                config.hotkey = s.trim().to_string();
+            }
+            _ => {
+                let msg =
+                    format!("Invalid 'hotkey' in config.json; using default '{DEFAULT_HOTKEY}'");
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    }
+
+    if let Some(val) = map.get("voice_model_path") {
+        match val.as_str() {
+            Some(s) if !s.trim().is_empty() && Path::new(s.trim()).is_file() => {
+                config.voice_model_path = s.trim().to_string();
+            }
+            _ => {
+                let msg = format!(
+                    "Invalid or missing 'voice_model_path' in config.json; using default '{}'",
+                    default_voice_path.display()
+                );
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    } else if !default_voice_path.is_file() {
+        let msg = format!(
+            "Default voice model file does not exist: {}",
+            default_voice_path.display()
+        );
+        tracing::warn!("{msg}");
+        warnings.push(msg);
+    }
+
+    if let Some(val) = map.get("speed") {
+        match val.as_f64() {
+            Some(v) if v.is_finite() && (MIN_SPEED..=MAX_SPEED).contains(&v) => {
+                config.speed = v;
+            }
+            _ => {
+                let msg = format!(
+                    "Invalid 'speed' in config.json (allowed {MIN_SPEED}..={MAX_SPEED}); using default {DEFAULT_SPEED}"
+                );
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    }
+
+    if let Some(val) = map.get("volume") {
+        match val.as_f64() {
+            Some(v) if v.is_finite() && (MIN_VOLUME..=MAX_VOLUME).contains(&v) => {
+                config.volume = v;
+            }
+            _ => {
+                let msg = format!(
+                    "Invalid 'volume' in config.json (allowed {MIN_VOLUME}..={MAX_VOLUME}); using default {DEFAULT_VOLUME}"
+                );
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    }
+
+    if let Some(val) = map.get("max_chars") {
+        let valid_u64 = val
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n >= 1);
+        if let Some(n) = valid_u64 {
+            config.max_chars = n;
+        } else {
+            let msg = format!(
+                "Invalid 'max_chars' in config.json (must be >= 1); using default {DEFAULT_MAX_CHARS}"
+            );
+            tracing::warn!("{msg}");
+            warnings.push(msg);
+        }
+    }
+
+    Ok(ConfigLoadOutcome {
+        config,
+        warnings,
+        created_default_file: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("speakit_test_{name}_{nanos}"));
+            fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+
+        fn create_dummy_voice(&self, file_name: &str) -> PathBuf {
+            let voice_path = self.path.join(file_name);
+            fs::write(&voice_path, b"onnx-dummy").expect("write dummy voice");
+            voice_path
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn missing_file_creates_default_config() {
+        let dir = TempDirGuard::new("missing_file");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("SpeakIt").join("config.json");
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert!(outcome.created_default_file);
+        assert!(outcome.warnings.is_empty());
+        assert!(config_path.is_file());
+        assert_eq!(outcome.config, Config::default_with_voice(&default_voice));
+    }
+
+    #[test]
+    fn valid_custom_config_preserves_values() {
+        let dir = TempDirGuard::new("valid_custom");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let custom_voice = dir.create_dummy_voice("en_GB-cori-high.onnx");
+        let config_path = dir.path().join("config.json");
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Shift+S",
+            "voice_model_path": custom_voice.to_string_lossy(),
+            "speed": 1.5,
+            "volume": 0.8,
+            "max_chars": 5000
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert!(!outcome.created_default_file);
+        assert!(outcome.warnings.is_empty());
+        assert_eq!(outcome.config.hotkey, "Ctrl+Shift+S");
+        assert_eq!(
+            outcome.config.voice_model_path,
+            custom_voice.to_string_lossy()
+        );
+        assert_eq!(outcome.config.speed, 1.5);
+        assert_eq!(outcome.config.volume, 0.8);
+        assert_eq!(outcome.config.max_chars, 5000);
+    }
+
+    #[test]
+    fn invalid_hotkey_falls_back_to_default_only() {
+        let dir = TempDirGuard::new("invalid_hotkey");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        let json = serde_json::json!({
+            "hotkey": "NotAValidKey+???",
+            "voice_model_path": default_voice.to_string_lossy(),
+            "speed": 1.25,
+            "volume": 1.1,
+            "max_chars": 12000
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.config.hotkey, DEFAULT_HOTKEY);
+        assert_eq!(outcome.config.speed, 1.25);
+        assert_eq!(outcome.config.volume, 1.1);
+        assert_eq!(outcome.config.max_chars, 12000);
+    }
+
+    #[test]
+    fn speed_out_of_range_and_wrong_type_use_default_only() {
+        let dir = TempDirGuard::new("speed_range");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        for bad_speed in [
+            serde_json::json!(0.49),
+            serde_json::json!(2.01),
+            serde_json::json!("fast"),
+        ] {
+            let json = serde_json::json!({
+                "hotkey": "Ctrl+Alt+R",
+                "voice_model_path": default_voice.to_string_lossy(),
+                "speed": bad_speed,
+                "volume": 0.9,
+                "max_chars": 1000
+            });
+            fs::write(&config_path, json.to_string()).expect("write config");
+
+            let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+            assert_eq!(outcome.warnings.len(), 1);
+            assert_eq!(outcome.config.speed, DEFAULT_SPEED);
+            assert_eq!(outcome.config.volume, 0.9);
+            assert_eq!(outcome.config.max_chars, 1000);
+        }
+
+        for edge_speed in [0.5, 2.0] {
+            let json = serde_json::json!({
+                "hotkey": "Ctrl+Alt+R",
+                "voice_model_path": default_voice.to_string_lossy(),
+                "speed": edge_speed,
+                "volume": 1.0,
+                "max_chars": 20000
+            });
+            fs::write(&config_path, json.to_string()).expect("write config");
+
+            let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+            assert!(outcome.warnings.is_empty());
+            assert_eq!(outcome.config.speed, edge_speed);
+        }
+    }
+
+    #[test]
+    fn volume_out_of_range_uses_default_only() {
+        let dir = TempDirGuard::new("volume_range");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        for bad_vol in [-0.01, 1.51] {
+            let json = serde_json::json!({
+                "hotkey": "Ctrl+Alt+R",
+                "voice_model_path": default_voice.to_string_lossy(),
+                "speed": 1.2,
+                "volume": bad_vol,
+                "max_chars": 20000
+            });
+            fs::write(&config_path, json.to_string()).expect("write config");
+
+            let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+            assert_eq!(outcome.warnings.len(), 1);
+            assert_eq!(outcome.config.volume, DEFAULT_VOLUME);
+            assert_eq!(outcome.config.speed, 1.2);
+        }
+
+        for edge_vol in [0.0, 1.5] {
+            let json = serde_json::json!({
+                "hotkey": "Ctrl+Alt+R",
+                "voice_model_path": default_voice.to_string_lossy(),
+                "speed": 1.0,
+                "volume": edge_vol,
+                "max_chars": 20000
+            });
+            fs::write(&config_path, json.to_string()).expect("write config");
+
+            let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+            assert!(outcome.warnings.is_empty());
+            assert_eq!(outcome.config.volume, edge_vol);
+        }
+    }
+
+    #[test]
+    fn missing_voice_file_falls_back_to_default_with_warning() {
+        let dir = TempDirGuard::new("missing_voice");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let missing_voice = dir.path().join("does_not_exist.onnx");
+        let config_path = dir.path().join("config.json");
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": missing_voice.to_string_lossy(),
+            "speed": 1.0,
+            "volume": 1.0,
+            "max_chars": 20000
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(
+            outcome.config.voice_model_path,
+            default_voice.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn unknown_extra_fields_are_ignored() {
+        let dir = TempDirGuard::new("unknown_fields");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": default_voice.to_string_lossy(),
+            "speed": 1.0,
+            "volume": 1.0,
+            "max_chars": 20000,
+            "unknown_flag": true,
+            "extra_number": 42
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert!(outcome.warnings.is_empty());
+    }
+
+    #[test]
+    fn invalid_max_chars_and_malformed_json_use_defaults() {
+        let dir = TempDirGuard::new("max_chars_and_json");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": default_voice.to_string_lossy(),
+            "speed": 1.0,
+            "volume": 1.0,
+            "max_chars": 0
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.config.max_chars, DEFAULT_MAX_CHARS);
+
+        fs::write(&config_path, "{ not valid json").expect("write broken json");
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.config, Config::default_with_voice(&default_voice));
+    }
+
+    #[test]
+    fn piper_length_scale_maps_speed_inversely() {
+        let dir = TempDirGuard::new("length_scale");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let mut cfg = Config::default_with_voice(&default_voice);
+        assert!((cfg.piper_length_scale() - 1.0).abs() < 1e-6);
+
+        cfg.speed = 2.0;
+        assert!((cfg.piper_length_scale() - 0.5).abs() < 1e-6);
+
+        cfg.speed = 0.5;
+        assert!((cfg.piper_length_scale() - 2.0).abs() < 1e-6);
+    }
+}
