@@ -26,6 +26,11 @@
       "voices/en_US-amy-medium.onnx",
       "voices/en_US-amy-medium.onnx.json",
       "piper-site/"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
   }
 }
