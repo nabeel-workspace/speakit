@@ -19,10 +19,17 @@ Bundle `piper-tts` runtime dependencies and build the NSIS installer from `speak
 1. Install Piper runtime packages into `src-tauri/piper-site`:
    `python -m pip install --target src-tauri/piper-site piper-tts==1.8.0`
 2. Ensure `src-tauri/voices/en_US-amy-medium.onnx` and `.onnx.json` are present.
-3. Build installer:
-   `npx @tauri-apps/cli@2 build`
+3. Build the installer and relabel it as Medium integrity:
+   `powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1`
 
 Output: `src-tauri/target/release/bundle/nsis/SpeakIt_0.1.0_x64-setup.exe`.
+
+Do not build with `npx @tauri-apps/cli@2 build` alone: files created under
+`Documents\GitHub` inherit a Low integrity label, and a Low-integrity installer
+cannot write to the Medium-integrity `%TEMP%` folder. NSIS then reports
+`Error writing temporary file. Make sure your temp folder is valid.` Running the
+installer as administrator hides the problem; the script fixes it. To relabel an
+existing installer without rebuilding, pass `-SkipBuild`.
 
 ## Logs
 
