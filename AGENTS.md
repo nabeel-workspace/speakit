@@ -9,6 +9,7 @@ Docs: docs/GOAL.md, docs/SPEC.md, docs/PHASES.md, docs/ASSUMPTIONS.md. Read them
 - fmt:   cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
 ## Hard rules
+- File the GitHub issue FIRST: before any bug fix, feature, or task, create or select an issue with `gh issue create`, label it, and note its number. Do not start work without an issue. Reference the issue number in the commit message.
 - Work on ONE phase at a time. Do not touch files outside the current phase.
 - Plan first: write a short plan and list your assumptions BEFORE writing code.
 - Ask before adding any dependency not listed in SPEC 2.2.
@@ -31,6 +32,8 @@ Docs: docs/GOAL.md, docs/SPEC.md, docs/PHASES.md, docs/ASSUMPTIONS.md. Read them
 ### Issue tracker
 
 Issues live in GitHub Issues on `nabeel-workspace/speakit`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+Workflow: register first. Every agent creates or selects the issue before starting work, references it in the commit, then comments on it and closes it when done.
 
 ### Triage labels
 

@@ -2,6 +2,19 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
+## Workflow: register first
+
+Every agent must register the work in GitHub before touching code.
+
+1. Search for an existing issue.
+2. If none exists, create one with the symptom or task, the scope, and the acceptance criteria.
+3. Apply a triage label (see `triage-labels.md`), and assign yourself if you will do it.
+4. Only then start work. Reference the issue number in every commit or PR.
+5. Comment with the result and close the issue when the work is done and verified.
+
+If diagnosis or a fix started before the issue existed (for example an urgent bug),
+file the issue before committing the fix and note the earlier investigation.
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
