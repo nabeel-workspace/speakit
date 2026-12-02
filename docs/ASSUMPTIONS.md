@@ -127,3 +127,9 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Clipboard (`arboard 3.7.0`):** Wrapped behind `ClipboardBackend` trait in `platform/mod.rs` so Flow 1 steps 5-9 and all F1 retry/restore edge cases are unit-tested with `FakeClipboard`.
 - **Keyboard simulation & release wait (`enigo 0.6.1` + `GetAsyncKeyState`):** Modifier release polling (Ctrl, Alt, Shift, Win) in `platform/windows.rs` uses `user32.dll`'s `GetAsyncKeyState` via FFI (no extra crate), polling every `10 ms` up to `300 ms` before sending `Ctrl+C`.
 - **Non-text original clipboard:** When original clipboard contains non-text data (e.g., an image), SpeakIt logs a warning and restores `""` so the temporary marker string never remains on the clipboard.
+
+### Phase 7 Decisions (Windows NSIS Packaging)
+
+- **Bundled Python packages (`piper-site/`):** `piper-tts==1.8.0` and its runtime dependencies (`onnxruntime`, `numpy`, `pathvalidate`, `protobuf`, `flatbuffers`, `packaging`, `espeak-ng-data`) are installed via `pip install --target src-tauri/piper-site` and bundled under `bundle.resources` (`"piper-site/"`) alongside `voices/en_US-amy-medium.onnx` and `.onnx.json`.
+- **Clean user profile isolation:** When `piper-site/` is found next to the app resources, `PiperEngine` spawns `python -s` (ignoring user `%APPDATA%\Python` site-packages) with `PYTHONPATH` pointing to the bundled `piper-site` directory. Note: target Windows machine needs Python 3.14 installed (or `C:\Python314\python.exe` / `python` on PATH).
+- **Windows verbatim path normalization:** `\\?\` prefixes returned by `app.path().resource_dir()` are stripped before writing `config.json` or passing paths to `Command` / Python / ONNX Runtime.

@@ -1,4 +1,6 @@
 spike/
 src-tauri/target/
 src-tauri/voices/*.onnx
+src-tauri/python-venv/
+src-tauri/piper-site/
 *.log

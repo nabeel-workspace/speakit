@@ -57,6 +57,7 @@ impl SpeechRuntime {
         app: AppHandle,
         tray: TrayIcon,
         python_exe: PathBuf,
+        python_path: Option<PathBuf>,
         cfg: Config,
     ) -> Result<Self, String> {
         let player = Arc::new(AudioPlayer::new()?);
@@ -80,6 +81,7 @@ impl SpeechRuntime {
                     app_worker,
                     tray_worker,
                     python_exe,
+                    python_path,
                     cfg,
                     player_worker,
                     state_worker,
@@ -302,6 +304,7 @@ fn run_speech_worker(
     app: AppHandle,
     tray: TrayIcon,
     python_exe: PathBuf,
+    python_path: Option<PathBuf>,
     cfg: Config,
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
@@ -310,7 +313,7 @@ fn run_speech_worker(
     rx: Receiver<SpeechCmd>,
 ) {
     let model_path = PathBuf::from(&cfg.voice_model_path);
-    let engine = match PiperEngine::start(python_exe, model_path) {
+    let engine = match PiperEngine::start(python_exe, python_path, model_path) {
         Ok(engine) => engine,
         Err(err) => {
             tracing::error!(error = %err, "Voice engine stopped");
@@ -488,9 +491,11 @@ fn stream_text(
 
 fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
     if let Ok(resource_dir) = app.path().resource_dir() {
-        let bundled = resource_dir
-            .join("voices")
-            .join(config::DEFAULT_VOICE_FILENAME);
+        let bundled = crate::speech::piper::strip_windows_verbatim(
+            resource_dir
+                .join("voices")
+                .join(config::DEFAULT_VOICE_FILENAME),
+        );
         if bundled.is_file() {
             return bundled;
         }
@@ -498,7 +503,9 @@ fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
 
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
-            let next_to_exe = exe_dir.join("voices").join(config::DEFAULT_VOICE_FILENAME);
+            let next_to_exe = crate::speech::piper::strip_windows_verbatim(
+                exe_dir.join("voices").join(config::DEFAULT_VOICE_FILENAME),
+            );
             if next_to_exe.is_file() {
                 return next_to_exe;
             }
@@ -603,10 +610,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 .build(app)?;
 
             let resource_dir = app.path().resource_dir().ok();
-            let python_exe =
-                PiperEngine::resolve_python_exe(resource_dir.as_deref(), Some(&app_dir));
+            let (python_exe, python_path) =
+                PiperEngine::resolve_python_env(resource_dir.as_deref(), Some(&app_dir));
 
-            match SpeechRuntime::start(app.handle().clone(), tray, python_exe, loaded_cfg) {
+            match SpeechRuntime::start(
+                app.handle().clone(),
+                tray,
+                python_exe,
+                python_path,
+                loaded_cfg,
+            ) {
                 Ok(runtime) => {
                     if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {
                         runtime.speak("SpeakIt is ready.".to_string());
