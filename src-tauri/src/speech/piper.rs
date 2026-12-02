@@ -1,9 +1,10 @@
 use crate::platform;
 use crate::speech::{AudioSegment, EngineError, SpeechEngine, SpeechOptions};
 use serde::Serialize;
-use std::io::{BufReader, Read, Write};
+use std::borrow::Cow;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const WORKER_SCRIPT: &str = include_str!("piper_worker.py");
@@ -151,16 +152,21 @@ impl PiperEngine {
             .stdout
             .take()
             .ok_or_else(|| EngineError::Dead("Missing Piper stdout handle".to_string()))?;
+        let stderr = child.stderr.take();
         let mut reader = BufReader::new(stdout);
 
         let mut header = [0u8; 8];
         if let Err(err) = reader.read_exact(&mut header) {
-            let stderr_msg = drain_child_stderr(&mut child);
             let _ = child.kill();
             let _ = child.wait();
+            let stderr_msg = stderr.map(read_stderr_to_string).unwrap_or_default();
             return Err(EngineError::Dead(format!(
                 "Piper worker exited during startup ({err}): {stderr_msg}"
             )));
+        }
+
+        if let Some(stderr) = stderr {
+            spawn_stderr_logger(stderr);
         }
 
         let sample_rate = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
@@ -203,6 +209,7 @@ impl SpeechEngine for PiperEngine {
         text: &str,
         options: SpeechOptions,
     ) -> Result<AudioSegment, EngineError> {
+        let text = sanitize_text(text);
         if text.trim().is_empty() {
             return Err(EngineError::Synthesis("Empty text".to_string()));
         }
@@ -216,7 +223,7 @@ impl SpeechEngine for PiperEngine {
 
         let req_start = Instant::now();
         let payload = serde_json::to_string(&WorkerRequest {
-            text,
+            text: text.as_ref(),
             length_scale: options.length_scale,
             volume: options.volume,
         })
@@ -365,13 +372,44 @@ impl Drop for PiperEngine {
     }
 }
 
-fn drain_child_stderr(child: &mut Child) -> String {
-    let Some(mut stderr) = child.stderr.take() else {
-        return String::new();
-    };
-    let mut buf = String::new();
-    let _ = stderr.read_to_string(&mut buf);
-    buf.trim().to_string()
+/// Replace NUL with a space: espeak-ng rejects embedded NUL with a ValueError.
+fn sanitize_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\0') {
+        Cow::Owned(text.replace('\0', " "))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn read_stderr_to_string(mut stderr: ChildStderr) -> String {
+    let mut buf = Vec::new();
+    let _ = stderr.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).trim().to_string()
+}
+
+/// Keep draining stderr so tracebacks are visible and the pipe never fills up.
+fn spawn_stderr_logger(stderr: ChildStderr) {
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf);
+                    let line = line.trim_end();
+                    if !line.is_empty() {
+                        tracing::warn!(
+                            target: "speakit::speech::piper",
+                            "Piper worker stderr: {line}"
+                        );
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -385,6 +423,12 @@ mod tests {
             strip_windows_verbatim(p),
             PathBuf::from(r"C:\Program Files\SpeakIt\voices")
         );
+    }
+
+    #[test]
+    fn sanitize_text_replaces_nul_with_space() {
+        assert_eq!(sanitize_text("Before\u{0}after.").as_ref(), "Before after.");
+        assert!(matches!(sanitize_text("Clean text."), Cow::Borrowed(_)));
     }
 
     #[test]
@@ -426,6 +470,31 @@ mod tests {
 
         engine.shutdown();
         assert!(!engine.is_alive());
+    }
+
+    #[test]
+    fn piper_handles_embedded_nul_in_text() {
+        let model = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("voices")
+            .join("en_US-amy-medium.onnx");
+        if !model.is_file() {
+            return;
+        }
+
+        let (py, site) = PiperEngine::resolve_python_env(None, None);
+        let mut engine = PiperEngine::start(py, site, model).expect("start PiperEngine");
+        let opts = SpeechOptions {
+            length_scale: 1.0,
+            volume: 1.0,
+        };
+
+        let seg = engine
+            .synthesize("Before\u{0}after.", opts)
+            .expect("synthesize text containing NUL");
+        assert!(!seg.samples.is_empty());
+        assert!(engine.is_alive());
+
+        engine.shutdown();
     }
 
     #[test]
