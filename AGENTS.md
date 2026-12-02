@@ -25,3 +25,17 @@ Docs: docs/GOAL.md, docs/SPEC.md, docs/PHASES.md, docs/ASSUMPTIONS.md. Read them
 - If the spec is silent: choose the simplest option, append it to docs/ASSUMPTIONS.md, continue.
 - Ask the user only when blocked.
 - Before saying a phase is done: run fmt, clippy, test, build. Then report what PHASES.md asks for.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on `nabeel-workspace/speakit`, managed with the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Five canonical triage roles, each label named after its role. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` at the repo root, decisions in `docs/adr/`. See `docs/agents/domain.md`.
