@@ -18,6 +18,26 @@ pub struct SpeechOptions {
     pub volume: f32,
 }
 
+/// Settings the speech worker reads for every new utterance, so the settings
+/// window can change them without restarting the engine.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveSettings {
+    pub options: SpeechOptions,
+    pub max_chars: usize,
+}
+
+impl LiveSettings {
+    pub fn new(length_scale: f32, volume: f32, max_chars: usize) -> Self {
+        Self {
+            options: SpeechOptions {
+                length_scale,
+                volume,
+            },
+            max_chars,
+        }
+    }
+}
+
 /// Errors produced by a `SpeechEngine` implementation.
 #[derive(Debug, Clone)]
 pub enum EngineError {

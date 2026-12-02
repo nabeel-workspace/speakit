@@ -1,7 +1,7 @@
 # SPEC
 
 ## 2.1 Context
-- **App:** tray-only Windows app. No main window.
+- **App:** tray-first Windows app with one small settings window. No main window.
 - **User:** one developer (me), on Windows 10/11 x64.
 - **Problem:** hear selected text in a good offline voice with no lag.
 
@@ -17,9 +17,9 @@ Exact versions are NOT guessed here. Phase 0 reads the official sources and writ
 | Simulate Ctrl+C | `enigo` crate | candidate, Phase 0 confirms |
 | Speech engine | Piper, run as a **child process**, started once at app start | integration method decided in Phase 0 (see 2.3) |
 | Audio playback | `rodio` crate | candidate, Phase 0 confirms |
-| Config | `config.json` read with `serde_json` | no UI |
+| Config | `config.json` read/written with `serde_json` | edited through the settings window |
 | Logging | `tracing` + file in `%APPDATA%\SpeakIt\logs\` | |
-| Frontend | none (no webview window) | `src` frontend folder stays minimal |
+| Frontend | vanilla HTML/CSS/JS in `dist/`, Tauri webview (settings window only) | no framework, no build step, no network |
 
 Forbidden: any HTTP client crate (`reqwest`, `ureq`, `hyper` as a direct dependency), any telemetry, any auto-updater.
 Rule: ask before adding any dependency not in this table.
@@ -90,14 +90,15 @@ Rules:
 - Given the selection is longer than `max_chars`, then only the text up to the last sentence end before the limit is spoken, and a log line says it was cut.
 - Edge: selection is only spaces or symbols with no letters or digits: nothing is spoken, same tooltip as "No text selected".
 - Edge: another program holds the clipboard open and the app cannot read it: retry up to 3 times with 50 ms gaps, then log an error and show tooltip "Clipboard busy".
-- Edge: the hotkey is already used by another app: on startup, show a tray notification "Hotkey in use: change it in config.json" and keep running (tray + Quit still work).
+- Edge: the hotkey is already used by another app: on startup, show a tray notification "Hotkey in use: change it in Settings" and keep running (tray + Quit still work).
 
 ### F2: Hotkey stops speech
 - Given state is `Speaking`, when the user presses the hotkey, then sound stops within 300 ms and state is `Idle`.
 - Given state is `Speaking` and the user presses the hotkey, then no new selection read happens on that press.
 
 ### F3: Tray icon
-- The tray menu has exactly one item: **Quit**.
+- The tray menu has two items: **Settings…** and **Quit**.
+- Double-clicking the tray icon opens Settings.
 - Tooltip text is "SpeakIt" when idle and "SpeakIt: speaking" when speaking.
 - Only one copy of the app can run. A second launch exits immediately.
 
@@ -106,13 +107,23 @@ Rules:
 - Given a read of several sentences, then sentence 2 is generated while sentence 1 plays.
 - Given the Piper process dies, then show a tray notification "Voice engine stopped", log it, and try to restart it **once**. If that fails, stay in an error state: hotkey shows the same notification. No other voice is used.
 
+### F5: Settings window
+- Given the app is running, when the user chooses **Settings…** from the tray or double-clicks the tray icon, then one centered window titled "SpeakIt Settings" opens. Closing it hides the window and leaves the app running.
+- The window edits the hotkey, speed, volume and max characters. The voice model path is shown read-only; the voice cannot be switched.
+- The hotkey is entered by pressing a combination with at least one modifier. Esc cancels recording. The value is shown in a form such as `Ctrl+Alt+R`.
+- Given valid values, when the user saves, then `config.json` is replaced atomically and the values apply immediately: a changed hotkey is registered without a restart, and speed, volume and max characters apply to the next read.
+- Given the new hotkey is already used by another app, then nothing is written, the old hotkey keeps working, and the window shows an error.
+- Given speed outside `0.5`-`2.0`, volume outside `0.0`-`1.5`, or `max_chars < 1`, then nothing is written and the window shows an error.
+- The window makes no network requests. The app stays fully offline.
+
 ## 2.7 Screens / API surface
-- No screens. Tray menu only (see F3).
+- One screen: the settings window (F5), opened from the tray and hidden on close. There is no main window.
+- The window talks to the app through three Tauri commands (`get_settings`, `save_settings`, `close_settings`) and one `settings-hidden` event that resets unsaved edits when the window is hidden.
 - Esc to stop is **not** in v1. Reason: a global Esc hook would break Esc in other apps. Only the hotkey stops speech.
 
 ## 2.8 Non-goals for v1
 - macOS and Linux builds
-- Settings window
+- Voice switching or a voice file picker in Settings (one fixed voice)
 - Other languages (English only, one voice)
 - Kokoro or any second engine
 - Voice fallback
@@ -128,7 +139,8 @@ Folder structure:
 src-tauri/src/
   main.rs            start-up only
   app.rs             wiring: hotkey -> flow -> state
-  config.rs          Config load/validate (pure, unit-tested)
+  config.rs          Config load/validate/save (pure parts unit-tested)
+  settings.rs        settings window commands + validation (pure parts unit-tested)
   sentences.rs       sentence splitter (pure, unit-tested)
   speech/
     mod.rs           trait SpeechEngine
@@ -139,6 +151,8 @@ src-tauri/src/
     windows.rs       Ctrl+C trick + clipboard save/restore
 ```
 - All Windows-specific code lives in `platform/windows.rs`. This keeps later macOS and Linux work small.
+- The settings window is the only UI: plain HTML/CSS/JS in `dist/`, loaded by Tauri. No frontend framework, dev server, or network access.
+- Settings are validated before they are persisted; `config.json` is replaced atomically. A hotkey change is registered before the old hotkey is removed, so a conflict leaves the app unchanged.
 - The app talks to speech only through the `SpeechEngine` trait, so Kokoro can be added later.
 - No `unwrap()` or `expect()` outside tests. Return errors and log them.
 - Never log the selected text. Log only its length. (The text may be private.)

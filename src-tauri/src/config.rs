@@ -230,6 +230,30 @@ pub fn load_or_create(
     })
 }
 
+/// Write `config` to `config_path` atomically (temp file + rename).
+pub fn save_to_path(config_path: &Path, config: &Config) -> Result<(), String> {
+    if let Some(parent) = config_path.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "Failed to create config directory {}: {err}",
+                parent.display()
+            )
+        })?;
+    }
+
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|err| format!("Failed to serialize config: {err}"))?;
+    let temp_path = config_path.with_extension("json.tmp");
+
+    fs::write(&temp_path, json)
+        .map_err(|err| format!("Failed to write {}: {err}", temp_path.display()))?;
+
+    fs::rename(&temp_path, config_path).map_err(|err| {
+        let _ = fs::remove_file(&temp_path);
+        format!("Failed to replace config {}: {err}", config_path.display())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +518,48 @@ mod tests {
 
         cfg.speed = 0.5;
         assert!((cfg.piper_length_scale() - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn save_to_path_creates_missing_parent_and_round_trips() {
+        let dir = TempDirGuard::new("save_round_trip");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir
+            .path()
+            .join("nested")
+            .join("SpeakIt")
+            .join("config.json");
+
+        let mut cfg = Config::default_with_voice(&default_voice);
+        cfg.hotkey = "Ctrl+Shift+S".to_string();
+        cfg.speed = 1.25;
+        cfg.volume = 0.8;
+        cfg.max_chars = 5000;
+
+        save_to_path(&config_path, &cfg).expect("save_to_path");
+        assert!(config_path.is_file());
+        assert!(!config_path.with_extension("json.tmp").exists());
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.config, cfg);
+        assert!(outcome.warnings.is_empty());
+        assert!(!outcome.created_default_file);
+    }
+
+    #[test]
+    fn save_to_path_replaces_existing_file() {
+        let dir = TempDirGuard::new("save_replace");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        let mut cfg = Config::default_with_voice(&default_voice);
+        save_to_path(&config_path, &cfg).expect("first save");
+
+        cfg.speed = 1.75;
+        cfg.max_chars = 1234;
+        save_to_path(&config_path, &cfg).expect("second save");
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.config, cfg);
     }
 }

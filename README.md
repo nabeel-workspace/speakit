@@ -1,6 +1,22 @@
 # SpeakIt
 
-Tray-only Windows text-to-speech utility using Piper offline voices.
+Tray-first Windows text-to-speech utility using Piper offline voices.
+
+## Settings
+
+Open **Settings…** from the tray menu, or double-click the tray icon. The window edits:
+
+- **Hotkey** — click **Record**, then press a combination with at least one modifier (`Ctrl`, `Alt`, `Shift`, `Super`). Esc cancels.
+- **Speed** — `0.5` to `2.0`.
+- **Volume** — `0%` to `150%`.
+- **Max characters** — selections longer than this are cut at the last sentence before the limit.
+
+The voice is fixed and shown read-only. Saved settings are written to
+`%APPDATA%\SpeakIt\config.json` and apply immediately: a new hotkey works
+without a restart, and speed, volume and max characters apply to the next read.
+If the new hotkey is already used by another app, nothing is saved and the old
+hotkey keeps working. Closing the window hides it; SpeakIt keeps running in the
+tray.
 
 ## Commands
 

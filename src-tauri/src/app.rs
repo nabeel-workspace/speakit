@@ -1,9 +1,10 @@
 use crate::config::{self, Config};
 use crate::platform::{self, SelectionError, SelectionOutcome};
 use crate::sentences::{self, has_speakable_content};
+use crate::settings::{self, AppSettings};
 use crate::speech::piper::PiperEngine;
 use crate::speech::player::AudioPlayer;
-use crate::speech::{EngineSupervisor, SpeechOptions};
+use crate::speech::{EngineSupervisor, LiveSettings, SpeechOptions};
 use std::collections::VecDeque;
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -16,12 +17,13 @@ use std::time::{Duration, Instant};
 use tauri::{
     include_image,
     menu::{MenuBuilder, MenuItemBuilder},
-    tray::{TrayIcon, TrayIconBuilder},
+    tray::{TrayIcon, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
+const TRAY_SETTINGS_ID: &str = "settings";
 const TRAY_QUIT_ID: &str = "quit";
 const LIVENESS_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_LOOKAHEAD_SEGMENTS: usize = 2;
@@ -58,7 +60,8 @@ impl SpeechRuntime {
         tray: TrayIcon,
         python_exe: PathBuf,
         python_path: Option<PathBuf>,
-        cfg: Config,
+        model_path: PathBuf,
+        live: Arc<Mutex<LiveSettings>>,
     ) -> Result<Self, String> {
         let player = Arc::new(AudioPlayer::new()?);
         let player_worker = Arc::clone(&player);
@@ -82,7 +85,8 @@ impl SpeechRuntime {
                     tray_worker,
                     python_exe,
                     python_path,
-                    cfg,
+                    model_path,
+                    live,
                     player_worker,
                     state_worker,
                     queue_worker,
@@ -305,14 +309,14 @@ fn run_speech_worker(
     tray: TrayIcon,
     python_exe: PathBuf,
     python_path: Option<PathBuf>,
-    cfg: Config,
+    model_path: PathBuf,
+    live: Arc<Mutex<LiveSettings>>,
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
     queue: Arc<Mutex<VecDeque<String>>>,
     engine_failed: Arc<AtomicBool>,
     rx: Receiver<SpeechCmd>,
 ) {
-    let model_path = PathBuf::from(&cfg.voice_model_path);
     let engine = match PiperEngine::start(python_exe, python_path, model_path) {
         Ok(engine) => engine,
         Err(err) => {
@@ -324,14 +328,24 @@ fn run_speech_worker(
     };
 
     let mut supervisor = EngineSupervisor::new(Box::new(engine));
-    let options = SpeechOptions {
-        length_scale: cfg.piper_length_scale(),
-        volume: cfg.volume as f32,
-    };
 
     loop {
         match rx.recv_timeout(LIVENESS_POLL_INTERVAL) {
             Ok(SpeechCmd::SpeakText { text, started_at }) => {
+                let (options, max_chars) = match live.lock() {
+                    Ok(settings) => (settings.options, settings.max_chars),
+                    Err(err) => {
+                        tracing::error!(error = %err, "Live settings lock failed; using defaults");
+                        (
+                            SpeechOptions {
+                                length_scale: 1.0,
+                                volume: 1.0,
+                            },
+                            config::DEFAULT_MAX_CHARS,
+                        )
+                    }
+                };
+
                 stream_text(
                     &app,
                     &tray,
@@ -341,7 +355,7 @@ fn run_speech_worker(
                     &queue,
                     &engine_failed,
                     &text,
-                    cfg.max_chars,
+                    max_chars,
                     options,
                     started_at,
                 );
@@ -522,18 +536,11 @@ fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
     app_dir.join("voices").join(config::DEFAULT_VOICE_FILENAME)
 }
 
-fn register_global_hotkey(app: &tauri::App, hotkey_str: &str) {
-    let shortcut = match Shortcut::from_str(hotkey_str) {
-        Ok(s) => s,
-        Err(err) => {
-            tracing::error!(hotkey = hotkey_str, error = %err, "Invalid hotkey");
-            notify_user(app.handle(), "Hotkey in use: change it in config.json");
-            return;
-        }
-    };
+pub(crate) fn register_global_hotkey(app: &AppHandle, hotkey_str: &str) -> Result<(), String> {
+    let shortcut =
+        Shortcut::from_str(hotkey_str).map_err(|err| format!("Invalid hotkey: {err}"))?;
 
-    if let Err(err) = app
-        .global_shortcut()
+    app.global_shortcut()
         .on_shortcut(shortcut, |app_handle, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
                 if let Some(state) = app_handle.try_state::<Mutex<Option<SpeechRuntime>>>() {
@@ -545,12 +552,10 @@ fn register_global_hotkey(app: &tauri::App, hotkey_str: &str) {
                 }
             }
         })
-    {
-        tracing::error!(hotkey = hotkey_str, error = %err, "Failed to register global hotkey");
-        notify_user(app.handle(), "Hotkey in use: change it in config.json");
-    } else {
-        tracing::info!(hotkey = hotkey_str, "Global hotkey registered");
-    }
+        .map_err(|err| format!("Could not register hotkey: {err}"))?;
+
+    tracing::info!(hotkey = hotkey_str, "Global hotkey registered");
+    Ok(())
 }
 
 /// Build and run the tray-only Tauri application.
@@ -561,6 +566,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            settings::get_settings,
+            settings::save_settings,
+            settings::close_settings
+        ])
         .setup(|app| {
             let app_dir = config::resolve_app_dir(
                 std::env::var_os("APPDATA").as_deref(),
@@ -593,18 +603,48 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             };
 
             let hotkey_str = loaded_cfg.hotkey.clone();
+            let live = Arc::new(Mutex::new(LiveSettings::new(
+                loaded_cfg.piper_length_scale(),
+                loaded_cfg.volume as f32,
+                loaded_cfg.max_chars,
+            )));
+
+            app.manage(AppSettings {
+                config: Mutex::new(loaded_cfg.clone()),
+                config_path: config_path.clone(),
+                live: Arc::clone(&live),
+            });
+
+            let settings_item =
+                MenuItemBuilder::with_id(TRAY_SETTINGS_ID, "Settings…").build(app)?;
             let quit_item = MenuItemBuilder::with_id(TRAY_QUIT_ID, "Quit").build(app)?;
-            let tray_menu = MenuBuilder::new(app).items(&[&quit_item]).build()?;
+            let tray_menu = MenuBuilder::new(app)
+                .items(&[&settings_item, &quit_item])
+                .build()?;
             let tray_icon = include_image!("icons/icon.png");
 
             let tray = TrayIconBuilder::with_id("main-tray")
                 .tooltip("SpeakIt")
                 .icon(tray_icon)
                 .menu(&tray_menu)
-                .on_menu_event(|app, event| {
-                    if event.id().as_ref() == TRAY_QUIT_ID {
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    TRAY_SETTINGS_ID => {
+                        if let Err(err) = settings::open_window(app) {
+                            tracing::error!(error = %err, "Failed to open settings window");
+                        }
+                    }
+                    TRAY_QUIT_ID => {
                         tracing::info!("Quit requested from tray menu");
                         app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if matches!(event, TrayIconEvent::DoubleClick { .. }) {
+                        if let Err(err) = settings::open_window(tray.app_handle()) {
+                            tracing::error!(error = %err, "Failed to open settings window");
+                        }
                     }
                 })
                 .build(app)?;
@@ -613,12 +653,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let (python_exe, python_path) =
                 PiperEngine::resolve_python_env(resource_dir.as_deref(), Some(&app_dir));
 
+            let model_path = PathBuf::from(&loaded_cfg.voice_model_path);
             match SpeechRuntime::start(
                 app.handle().clone(),
                 tray,
                 python_exe,
                 python_path,
-                loaded_cfg,
+                model_path,
+                live,
             ) {
                 Ok(runtime) => {
                     if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {
@@ -632,7 +674,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
 
-            register_global_hotkey(app, &hotkey_str);
+            if let Err(err) = register_global_hotkey(app.handle(), &hotkey_str) {
+                tracing::error!(error = %err, "Failed to register global hotkey");
+                notify_user(app.handle(), "Hotkey in use: change it in Settings");
+            }
 
             tracing::info!("Tray icon initialized");
             Ok(())

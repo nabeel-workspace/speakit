@@ -2,7 +2,93 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>SpeakIt</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>SpeakIt Settings</title>
+    <link rel="stylesheet" href="settings.css" />
   </head>
-  <body></body>
+  <body>
+    <main class="app">
+      <header class="masthead">
+        <div class="wave" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="titles">
+          <h1>SpeakIt</h1>
+          <p>Select text, press your hotkey, hear it.</p>
+        </div>
+      </header>
+
+      <form id="settings-form" novalidate>
+        <section class="panel">
+          <div class="panel-head">
+            <span id="hotkey-label" class="label">Hotkey</span>
+            <span class="tag">Global</span>
+          </div>
+          <div class="hotkey-row">
+            <output id="hotkey-display" class="hotkey" aria-labelledby="hotkey-label"></output>
+            <button type="button" id="record-btn" class="btn btn-small">Record</button>
+          </div>
+          <p id="hotkey-hint" class="hint">
+            Click Record, then press a combination with at least one modifier. Esc cancels.
+          </p>
+        </section>
+
+        <div class="grid">
+          <section class="panel">
+            <div class="panel-head">
+              <label for="speed">Speed</label>
+              <output id="speed-value" for="speed">1.00×</output>
+            </div>
+            <input type="range" id="speed" min="0.5" max="2" step="0.05" value="1" />
+            <div class="scale"><span>0.5×</span><span>2.0×</span></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <label for="volume">Volume</label>
+              <output id="volume-value" for="volume">100%</output>
+            </div>
+            <input type="range" id="volume" min="0" max="1.5" step="0.05" value="1" />
+            <div class="scale"><span>0%</span><span>150%</span></div>
+          </section>
+        </div>
+
+        <section class="panel">
+          <div class="panel-head">
+            <label for="max-chars">Max characters</label>
+          </div>
+          <input
+            type="number"
+            id="max-chars"
+            min="1"
+            step="1"
+            value="20000"
+            inputmode="numeric"
+            autocomplete="off"
+          />
+          <p class="hint">Selections longer than this are cut at the last sentence before the limit.</p>
+        </section>
+
+        <section class="panel panel-muted">
+          <div class="panel-head">
+            <span class="label">Voice</span>
+            <span class="tag tag-muted">Fixed</span>
+          </div>
+          <p id="voice-path" class="path">Loading…</p>
+          <p class="hint">SpeakIt always uses this one voice. It never switches or falls back.</p>
+        </section>
+
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+
+        <footer class="actions">
+          <button type="button" id="cancel-btn" class="btn">Cancel</button>
+          <button type="submit" id="save-btn" class="btn btn-primary">Save changes</button>
+        </footer>
+      </form>
+
+      <p id="config-path" class="config-path"></p>
+    </main>
+    <script src="settings.js"></script>
+  </body>
 </html>

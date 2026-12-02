@@ -66,3 +66,11 @@ Rules for every phase: plan first and list assumptions before code. Run `cargo f
 - **Done when:** the installer runs; the app works after install with the default config; uninstall removes the app.
 - **Report back:** installer size; any manual steps still needed.
 - **Commit:** `build: windows installer`
+
+## Phase 8: Settings window
+- **Goal:** change the hotkey and speech options without editing `config.json`.
+- **Tasks:** tray **Settings…** item and tray double-click; vanilla HTML/CSS/JS window in `dist/`; Tauri commands `get_settings`, `save_settings`, `close_settings`; validate before saving; write `config.json` atomically; re-register the hotkey with old-hotkey rollback; apply speed, volume and `max_chars` to the next read; keep the voice read-only.
+- **Files likely touched:** `dist/`, `settings.rs`, `app.rs`, `config.rs`, `speech/mod.rs`, `tauri.conf.json`, `capabilities/default.json`.
+- **Done when:** hotkey, speed, volume and max characters can be changed and survive a restart; a conflicting hotkey is rejected with the old hotkey still working; the voice path is read-only; the window makes no network requests; fmt, clippy, test and build pass.
+- **Report back:** editable fields and ranges; how hotkey conflicts are handled; a description or screenshot of the window.
+- **Commit:** `feat: settings window for hotkey and speech options`

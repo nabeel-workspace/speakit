@@ -1,6 +1,6 @@
 # Goal
 
-A small Windows tray app. You select text in any app (browser, PDF, Word), press one hotkey, and hear the text in a natural Piper voice. Press the hotkey again to stop. It runs fully offline on your own PC. There is no server and no account.
+A small Windows tray app. You select text in any app (browser, PDF, Word), press one hotkey, and hear the text in a natural Piper voice. Press the hotkey again to stop. It runs fully offline on your own PC. There is no server and no account. A small settings window, opened from the tray, lets you change the hotkey and speech options.
 
 The reason this app exists: the free tool FluentVoice Pro switched voices often and lagged. This app must use **one voice, no fallback, no lag**.
 
@@ -31,7 +31,7 @@ Human-checked (on your PC):
 ## What NOT to do
 - No server, no cloud voices, no network calls.
 - No fallback voice. If Piper fails, show an error. Never silently use another voice.
-- No settings window, no history, no word highlighting in v1.
+- No main window. A small settings window is fine; no history and no word highlighting in v1.
 - No macOS or Linux build in v1.
 - Do not add features "just in case".
 
