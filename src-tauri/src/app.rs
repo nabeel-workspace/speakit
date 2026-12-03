@@ -4,7 +4,7 @@ use crate::sentences::{self, has_speakable_content};
 use crate::settings::{self, AppSettings};
 use crate::speech::piper::PiperEngine;
 use crate::speech::player::AudioPlayer;
-use crate::speech::{EngineSupervisor, LiveSettings, SpeechOptions};
+use crate::speech::{EngineError, EngineSupervisor, LiveSettings, SpeechEngine, SpeechOptions};
 use std::collections::VecDeque;
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,7 @@ const TRAY_QUIT_ID: &str = "quit";
 const LIVENESS_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_LOOKAHEAD_SEGMENTS: usize = 2;
 const TOOLTIP_ALERT_DURATION: Duration = Duration::from_secs(3);
+const PREVIEW_SAMPLE: &str = "Hello. This is a preview of the selected voice.";
 
 /// High-level speaking state used to drive hotkey toggle and tray tooltip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,11 +38,22 @@ pub enum SpeechState {
 }
 
 enum SpeechCmd {
-    SpeakText { text: String, started_at: Instant },
+    SpeakText {
+        text: String,
+        started_at: Instant,
+    },
+    ChangeVoice {
+        path: PathBuf,
+        reply: Sender<Result<(), String>>,
+    },
+    PreviewVoice {
+        path: PathBuf,
+        reply: Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
-struct SpeechRuntime {
+pub(crate) struct SpeechRuntime {
     tx: Sender<SpeechCmd>,
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
@@ -121,6 +133,30 @@ impl SpeechRuntime {
         }) {
             tracing::error!(error = %err, "Failed to queue speech text");
         }
+    }
+
+    /// Queue a live voice change and return the result channel.
+    pub(crate) fn begin_voice_change(
+        &self,
+        path: PathBuf,
+    ) -> Result<Receiver<Result<(), String>>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(SpeechCmd::ChangeVoice { path, reply })
+            .map_err(|err| format!("Speech worker unreachable: {err}"))?;
+        Ok(rx)
+    }
+
+    /// Queue a short voice preview and return the result channel.
+    pub(crate) fn begin_voice_preview(
+        &self,
+        path: PathBuf,
+    ) -> Result<Receiver<Result<(), String>>, String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(SpeechCmd::PreviewVoice { path, reply })
+            .map_err(|err| format!("Speech worker unreachable: {err}"))?;
+        Ok(rx)
     }
 
     fn stop_speaking(&self) -> u64 {
@@ -317,17 +353,19 @@ fn run_speech_worker(
     engine_failed: Arc<AtomicBool>,
     rx: Receiver<SpeechCmd>,
 ) {
-    let engine = match PiperEngine::start(python_exe, python_path, model_path) {
-        Ok(engine) => engine,
-        Err(err) => {
-            tracing::error!(error = %err, "Voice engine stopped");
-            engine_failed.store(true, Ordering::Release);
-            notify_user(&app, "Voice engine stopped");
-            return;
-        }
-    };
+    let engine =
+        match PiperEngine::start(python_exe.clone(), python_path.clone(), model_path.clone()) {
+            Ok(engine) => engine,
+            Err(err) => {
+                tracing::error!(error = %err, "Voice engine stopped");
+                engine_failed.store(true, Ordering::Release);
+                notify_user(&app, "Voice engine stopped");
+                return;
+            }
+        };
 
     let mut supervisor = EngineSupervisor::new(Box::new(engine));
+    let mut current_model_path = model_path;
 
     loop {
         match rx.recv_timeout(LIVENESS_POLL_INTERVAL) {
@@ -360,6 +398,41 @@ fn run_speech_worker(
                     started_at,
                 );
             }
+            Ok(SpeechCmd::ChangeVoice { path, reply }) => {
+                let result = change_voice(
+                    &app,
+                    &tray,
+                    &player,
+                    &state,
+                    &queue,
+                    &engine_failed,
+                    &python_exe,
+                    python_path.as_deref(),
+                    &mut supervisor,
+                    &path,
+                );
+                if result.is_ok() {
+                    current_model_path = path;
+                }
+                let _ = reply.send(result);
+            }
+            Ok(SpeechCmd::PreviewVoice { path, reply }) => {
+                let result = preview_voice(
+                    &app,
+                    &tray,
+                    &player,
+                    &state,
+                    &queue,
+                    &engine_failed,
+                    &live,
+                    &python_exe,
+                    python_path.as_deref(),
+                    &current_model_path,
+                    &mut supervisor,
+                    &path,
+                );
+                let _ = reply.send(result);
+            }
             Ok(SpeechCmd::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                 tracing::info!("Speech worker shutting down");
                 break;
@@ -377,6 +450,125 @@ fn run_speech_worker(
     let _ = player.stop();
     set_speaking_state(&app, &state, &tray, SpeechState::Idle);
     supervisor.shutdown();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn change_voice(
+    app: &AppHandle,
+    tray: &TrayIcon,
+    player: &AudioPlayer,
+    state: &Arc<Mutex<SpeechState>>,
+    queue: &Arc<Mutex<VecDeque<String>>>,
+    engine_failed: &Arc<AtomicBool>,
+    python_exe: &Path,
+    python_path: Option<&Path>,
+    supervisor: &mut EngineSupervisor,
+    path: &Path,
+) -> Result<(), String> {
+    if let Ok(mut q) = queue.lock() {
+        q.clear();
+    }
+    let _ = player.stop();
+    set_speaking_state(app, state, tray, SpeechState::Idle);
+
+    // Start the new model first. If it cannot load, the old engine is still
+    // running and the previous voice remains usable.
+    let engine = PiperEngine::start(
+        python_exe.to_path_buf(),
+        python_path.map(Path::to_path_buf),
+        path.to_path_buf(),
+    )
+    .map_err(|err| format!("Could not load {}: {err}", path.display()))?;
+
+    supervisor.shutdown();
+    *supervisor = EngineSupervisor::new(Box::new(engine));
+    engine_failed.store(false, Ordering::Release);
+    tracing::info!(voice = %path.display(), "Voice switched");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preview_voice(
+    app: &AppHandle,
+    tray: &TrayIcon,
+    player: &AudioPlayer,
+    state: &Arc<Mutex<SpeechState>>,
+    queue: &Arc<Mutex<VecDeque<String>>>,
+    engine_failed: &Arc<AtomicBool>,
+    live: &Arc<Mutex<LiveSettings>>,
+    python_exe: &Path,
+    python_path: Option<&Path>,
+    current_model_path: &Path,
+    supervisor: &mut EngineSupervisor,
+    path: &Path,
+) -> Result<(), String> {
+    let options = live.lock().map_or(
+        SpeechOptions {
+            length_scale: 1.0,
+            volume: 1.0,
+        },
+        |settings| settings.options,
+    );
+    let same_voice = same_voice_path(current_model_path, path);
+
+    if let Ok(mut q) = queue.lock() {
+        q.clear();
+    }
+    let _ = player.stop();
+    let gen_id = player.begin_session();
+    set_speaking_state(app, state, tray, SpeechState::Speaking);
+
+    let synthesized = if same_voice {
+        supervisor.synthesize_with_recovery(PREVIEW_SAMPLE, options, || {
+            notify_user(app, "Voice engine stopped");
+        })
+    } else {
+        match PiperEngine::start(
+            python_exe.to_path_buf(),
+            python_path.map(Path::to_path_buf),
+            path.to_path_buf(),
+        ) {
+            Ok(mut engine) => {
+                let result = engine.synthesize(PREVIEW_SAMPLE, options);
+                engine.shutdown();
+                result
+            }
+            Err(err) => {
+                set_speaking_state(app, state, tray, SpeechState::Idle);
+                return Err(format!("Could not load {}: {err}", path.display()));
+            }
+        }
+    };
+
+    let segment = match synthesized {
+        Ok(segment) => segment,
+        Err(err) => {
+            set_speaking_state(app, state, tray, SpeechState::Idle);
+            if same_voice && matches!(err, EngineError::Dead(_)) {
+                engine_failed.store(true, Ordering::Release);
+            }
+            return Err(format!("Preview failed: {err}"));
+        }
+    };
+
+    if player.current_generation() != gen_id {
+        set_speaking_state(app, state, tray, SpeechState::Idle);
+        return Ok(());
+    }
+
+    if let Err(err) = player.enqueue(gen_id, segment) {
+        set_speaking_state(app, state, tray, SpeechState::Idle);
+        return Err(format!("Could not play preview: {err}"));
+    }
+
+    player.wait_until_finished(gen_id);
+    set_speaking_state(app, state, tray, SpeechState::Idle);
+    Ok(())
+}
+
+fn same_voice_path(left: &Path, right: &Path) -> bool {
+    left.to_string_lossy()
+        .eq_ignore_ascii_case(&right.to_string_lossy())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -569,7 +761,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
             settings::save_settings,
-            settings::close_settings
+            settings::close_settings,
+            settings::list_voices,
+            settings::preview_voice
         ])
         .setup(|app| {
             let app_dir = config::resolve_app_dir(
@@ -609,10 +803,24 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 loaded_cfg.max_chars,
             )));
 
+            let voices_dir = app_dir.join("voices");
+            if let Err(err) = std::fs::create_dir_all(&voices_dir) {
+                tracing::warn!(error = %err, "Failed to create voices folder");
+            }
+            let resource_dir = app.path().resource_dir().ok();
+            let mut voice_dirs = vec![voices_dir.clone()];
+            if let Some(dir) = resource_dir.as_ref() {
+                voice_dirs.push(crate::speech::piper::strip_windows_verbatim(
+                    dir.join("voices"),
+                ));
+            }
+
             app.manage(AppSettings {
                 config: Mutex::new(loaded_cfg.clone()),
                 config_path: config_path.clone(),
                 live: Arc::clone(&live),
+                voice_dirs,
+                voices_dir,
             });
 
             let settings_item =
@@ -649,12 +857,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 })
                 .build(app)?;
 
-            let resource_dir = app.path().resource_dir().ok();
             let (python_exe, python_path) =
                 PiperEngine::resolve_python_env(resource_dir.as_deref(), Some(&app_dir));
 
             let model_path = PathBuf::from(&loaded_cfg.voice_model_path);
-            match SpeechRuntime::start(
+            let runtime = match SpeechRuntime::start(
                 app.handle().clone(),
                 tray,
                 python_exe,
@@ -666,13 +873,15 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {
                         runtime.speak("SpeakIt is ready.".to_string());
                     }
-                    app.manage(Mutex::new(Some(runtime)));
+                    Some(runtime)
                 }
                 Err(err) => {
                     tracing::error!(error = %err, "Failed to start speech runtime");
                     notify_user(app.handle(), "Voice engine stopped");
+                    None
                 }
-            }
+            };
+            app.manage(Mutex::new(runtime));
 
             if let Err(err) = register_global_hotkey(app.handle(), &hotkey_str) {
                 tracing::error!(error = %err, "Failed to register global hotkey");

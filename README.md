@@ -10,13 +10,24 @@ Open **Settings…** from the tray menu, or double-click the tray icon. The wind
 - **Speed** — `0.5` to `2.0`.
 - **Volume** — `0%` to `150%`.
 - **Max characters** — selections longer than this are cut at the last sentence before the limit.
+- **Voice** — pick a Piper voice, **Refresh** the list, or **Preview** the selection.
 
-The voice is fixed and shown read-only. Saved settings are written to
-`%APPDATA%\SpeakIt\config.json` and apply immediately: a new hotkey works
-without a restart, and speed, volume and max characters apply to the next read.
-If the new hotkey is already used by another app, nothing is saved and the old
-hotkey keeps working. Closing the window hides it; SpeakIt keeps running in the
-tray.
+## Voices
+
+SpeakIt scans `%APPDATA%\SpeakIt\voices` and the installed `voices` folder. To add a
+voice, drop its `.onnx` file and matching `.onnx.json` sidecar into
+`%APPDATA%\SpeakIt\voices`, then click **Refresh**. Only files with both parts are
+listed, and each entry gets a friendly name such as `Amy (US English, medium)`.
+
+**Preview** speaks a short sample with the current speed and volume without
+changing the saved voice. Press your normal hotkey to stop it.
+
+Saved settings are written to `%APPDATA%\SpeakIt\config.json` and apply
+immediately: a new hotkey works without a restart, speed, volume and max
+characters apply to the next read, and a new voice starts loading before the old
+one stops. If the new hotkey is already used by another app, or the new voice
+cannot be loaded, nothing is saved and the previous hotkey and voice keep
+working. Closing the window hides it; SpeakIt keeps running in the tray.
 
 ## Commands
 

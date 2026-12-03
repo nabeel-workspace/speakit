@@ -1,11 +1,11 @@
 # Goal
 
-A small Windows tray app. You select text in any app (browser, PDF, Word), press one hotkey, and hear the text in a natural Piper voice. Press the hotkey again to stop. It runs fully offline on your own PC. There is no server and no account. A small settings window, opened from the tray, lets you change the hotkey and speech options.
+A small Windows tray app. You select text in any app (browser, PDF, Word), press one hotkey, and hear the text in a natural Piper voice. Press the hotkey again to stop. It runs fully offline on your own PC. There is no server and no account. A small settings window, opened from the tray, lets you change the hotkey, speech options, and the voice you hear.
 
-The reason this app exists: the free tool FluentVoice Pro switched voices often and lagged. This app must use **one voice, no fallback, no lag**.
+The reason this app exists: the free tool FluentVoice Pro switched voices often and lagged. This app must use **one voice at a time, chosen by you, with no fallback and no lag**.
 
 ## One-sentence version
-Select text anywhere, press a hotkey, hear it in one steady Piper voice.
+Select text anywhere, press a hotkey, hear it in the Piper voice you picked.
 
 ## Priority order (when things conflict)
 1. Works correctly and never changes voice by itself
@@ -26,7 +26,7 @@ Human-checked (on your PC):
 - Time from hotkey to first sound is under **1.5 seconds** for a 3-sentence selection (the app writes this number to the log as `first_audio_ms`).
 - Press the hotkey during speech. Sound stops within **300 ms**.
 - Your clipboard has the same text as before after each read.
-- The voice never changes between two reads.
+- The voice never changes between two reads unless you pick another voice in Settings.
 
 ## What NOT to do
 - No server, no cloud voices, no network calls.

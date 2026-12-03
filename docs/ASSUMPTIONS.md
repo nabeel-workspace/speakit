@@ -155,3 +155,13 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Atomic config save:** `config::save_to_path` serializes to a sibling `.json.tmp` file and renames it over `config.json`, creating the parent directory when needed.
 - **CSP:** `tauri.conf.json` sets `default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'`. The window has no remote URLs and makes no network requests.
 - **Capability:** the default capability lists both `main` and `settings` window labels. The three commands are app commands registered with `tauri::generate_handler!`.
+
+### Phase 9 Decisions (Voice Switcher)
+
+- **Voice folders:** `%APPDATA%\SpeakIt\voices` (created at startup) plus the installed `<resource_dir>\voices` folder. The current voice's own folder is also scanned so a voice chosen from another location stays visible. Duplicate paths are listed once.
+- **Eligibility:** a voice is listed only when `<name>.onnx` exists and its `<name>.onnx.json` sidecar exists. No files are copied, moved, downloaded, or validated against a network service.
+- **Friendly names:** Piper filenames such as `en_US-amy-medium.onnx` become `Amy (US English, medium)`. The language label comes from the `xx_YY` prefix; quality comes from the sidecar's `audio.quality` when present, otherwise from the filename. Non-Piper filenames fall back to the stem with dashes replaced by spaces. Files whose first segment is not an `xx_YY` language code use the fallback, so `my-custom-voice.onnx` stays `my custom voice`.
+- **Preview:** speaks the fixed sample `Hello. This is a preview of the selected voice.` with the current speed and volume. The saved voice and `config.json` are untouched. The current voice reuses the running engine; another voice uses a temporary `PiperEngine` that is shut down after the sample. Preview sets `SpeechState::Speaking`, so the normal hotkey stops it.
+- **Live switch:** the worker starts the new `PiperEngine` first, then shuts down the old supervisor and replaces it. If the new model fails to load, the old engine keeps running. `config.json` is written only after the switch succeeds; if the write fails, the worker switches back to the previous voice.
+- **Threading:** `preview_voice` is async and waits on a blocking task so a long sample does not block the Tauri main thread. `save_settings` stays synchronous and waits up to 90 seconds for the worker.
+- **No new dependencies:** discovery uses `std::fs` and the already-present `serde_json`. No file-dialog, HTTP, telemetry, or voice-download code was added.

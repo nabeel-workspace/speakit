@@ -14,7 +14,11 @@
     volume: $("volume"),
     volumeValue: $("volume-value"),
     maxChars: $("max-chars"),
+    voiceSelect: $("voice-select"),
     voicePath: $("voice-path"),
+    voicesDir: $("voices-dir"),
+    previewVoiceBtn: $("preview-voice"),
+    refreshVoicesBtn: $("refresh-voices"),
     configPath: $("config-path"),
     status: $("status"),
     saveBtn: $("save-btn"),
@@ -73,7 +77,9 @@
 
   let recording = false;
   let dirty = false;
+  let busy = false;
   let currentHotkey = "Ctrl+Alt+R";
+  let currentVoicePath = "";
 
   const formatSpeed = (value) => `${Number(value).toFixed(2)}×`;
   const formatVolume = (value) => `${Math.round(Number(value) * 100)}%`;
@@ -105,15 +111,60 @@
     });
   }
 
+  function voiceLabel(path) {
+    return path.split(/[\\/]/).pop() || path;
+  }
+
+  function populateVoices(voices, selected) {
+    els.voiceSelect.replaceChildren();
+    const seen = new Set();
+
+    for (const voice of voices ?? []) {
+      if (!voice?.path || seen.has(voice.path)) continue;
+      seen.add(voice.path);
+      const option = document.createElement("option");
+      option.value = voice.path;
+      option.textContent = voice.name || voice.fileName || voiceLabel(voice.path);
+      option.title = voice.path;
+      els.voiceSelect.append(option);
+    }
+
+    if (selected && !seen.has(selected)) {
+      const option = document.createElement("option");
+      option.value = selected;
+      option.textContent = voiceLabel(selected);
+      option.title = selected;
+      els.voiceSelect.append(option);
+    }
+
+    if (selected) els.voiceSelect.value = selected;
+    if (!els.voiceSelect.value && els.voiceSelect.options.length > 0) {
+      els.voiceSelect.selectedIndex = 0;
+    }
+
+    els.voicePath.textContent = els.voiceSelect.value || "No voices found.";
+  }
+
+  function setPreviewing(value) {
+    busy = value;
+    els.previewVoiceBtn.disabled = value;
+    els.refreshVoicesBtn.disabled = value;
+    els.saveBtn.disabled = value;
+    els.voiceSelect.disabled = value;
+    els.previewVoiceBtn.textContent = value ? "Previewing…" : "Preview";
+  }
+
   function renderView(view) {
     currentHotkey = view.hotkey;
+    currentVoicePath = view.voiceModelPath;
     renderHotkey(view.hotkey);
     els.speed.value = String(view.speed);
     els.volume.value = String(view.volume);
     els.maxChars.value = String(view.maxChars);
     els.speedValue.textContent = formatSpeed(view.speed);
     els.volumeValue.textContent = formatVolume(view.volume);
-    els.voicePath.textContent = view.voiceModelPath;
+    populateVoices(view.voices, view.voiceModelPath);
+    els.voicesDir.textContent = view.voicesDir;
     els.configPath.textContent = `Config: ${view.configPath}`;
     dirty = false;
   }
@@ -264,6 +315,58 @@
     dirty = true;
   });
 
+  els.voiceSelect.addEventListener("change", () => {
+    els.voicePath.textContent = els.voiceSelect.value || "No voices found.";
+    dirty = true;
+  });
+
+  els.refreshVoicesBtn.addEventListener("click", async () => {
+    if (!invoke || busy) return;
+    const selected = els.voiceSelect.value || currentVoicePath;
+    els.refreshVoicesBtn.disabled = true;
+    els.refreshVoicesBtn.textContent = "Scanning…";
+    setStatus("");
+
+    try {
+      const list = await invoke("list_voices");
+      populateVoices(list.voices, selected);
+      els.voicesDir.textContent = list.voicesDir;
+      const count = list.voices?.length ?? 0;
+      setStatus(
+        count === 0
+          ? "No voices found. Add a .onnx file and its .onnx.json sidecar, then Refresh."
+          : `Found ${count} voice${count === 1 ? "" : "s"}.`,
+        count === 0 ? "error" : "ok",
+      );
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    } finally {
+      els.refreshVoicesBtn.disabled = busy;
+      els.refreshVoicesBtn.textContent = "Refresh";
+    }
+  });
+
+  els.previewVoiceBtn.addEventListener("click", async () => {
+    if (!invoke || busy) return;
+    const path = els.voiceSelect.value;
+    if (!path) {
+      setStatus("Choose a voice first.", "error");
+      return;
+    }
+
+    setStatus("Loading voice…");
+    setPreviewing(true);
+
+    try {
+      await invoke("preview_voice", { path });
+      setStatus("Preview finished.", "ok");
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    } finally {
+      setPreviewing(false);
+    }
+  });
+
   els.form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (recording) stopRecording();
@@ -279,6 +382,14 @@
     els.saveBtn.disabled = true;
     els.saveBtn.textContent = "Saving…";
 
+    const voicePath = els.voiceSelect.value;
+    if (!voicePath) {
+      setStatus("Choose a voice before saving.", "error");
+      els.saveBtn.disabled = false;
+      els.saveBtn.textContent = "Save changes";
+      return;
+    }
+
     try {
       const view = await invoke("save_settings", {
         input: {
@@ -286,10 +397,11 @@
           speed: Number(els.speed.value),
           volume: Number(els.volume.value),
           maxChars,
+          voiceModelPath: voicePath,
         },
       });
       renderView(view);
-      setStatus("Saved. Speed, volume and max characters apply to the next read.", "ok");
+      setStatus("Saved. Changes apply to the next read.", "ok");
     } catch (err) {
       setStatus(errorText(err), "error");
     } finally {

@@ -45,7 +45,7 @@ No database. There are three small structures.
 | Field | Type | Default | Rules |
 |---|---|---|---|
 | `hotkey` | string | `"Ctrl+Alt+R"` | must parse as a valid shortcut |
-| `voice_model_path` | string | set in Phase 0 | path to the `.onnx` voice file; file must exist |
+| `voice_model_path` | string | set in Phase 0 | path to the `.onnx` voice file; the file and its `.onnx.json` sidecar must exist. Changed from Settings. |
 | `speed` | number | `1.0` | allowed range 0.5 to 2.0. Higher = faster speech. Map this to Piper's own setting. |
 | `volume` | number | `1.0` | allowed range 0.0 to 1.5 |
 | `max_chars` | integer | `20000` | text longer than this is cut at the last sentence end before the limit |
@@ -103,30 +103,31 @@ Rules:
 - Only one copy of the app can run. A second launch exits immediately.
 
 ### F4: Piper stays loaded, sentence by sentence
-- Given the app has started, then the Piper process is started once and kept alive. It is never restarted per read.
+- Given the app has started, then the Piper process is started once per selected voice and kept alive. It is never restarted per read.
 - Given a read of several sentences, then sentence 2 is generated while sentence 1 plays.
 - Given the Piper process dies, then show a tray notification "Voice engine stopped", log it, and try to restart it **once**. If that fails, stay in an error state: hotkey shows the same notification. No other voice is used.
 
 ### F5: Settings window
 - Given the app is running, when the user chooses **Settings…** from the tray or double-clicks the tray icon, then one centered window titled "SpeakIt Settings" opens. Closing it hides the window and leaves the app running.
-- The window edits the hotkey, speed, volume and max characters. The voice model path is shown read-only; the voice cannot be switched.
+- The window edits the hotkey, speed, volume, max characters and voice.
+- The voice list is built by scanning `%APPDATA%\SpeakIt\voices` and the installed `voices` folder for `.onnx` files that have a matching `.onnx.json` sidecar. Each entry shows a friendly name such as `Amy (US English, medium)`. **Refresh** rescans the folders, so adding files by hand needs no restart.
+- **Preview** speaks a fixed sample with the selected voice using the current speed and volume. It does not change the saved voice or `config.json`, and the normal hotkey stops it.
 - The hotkey is entered by pressing a combination with at least one modifier. Esc cancels recording. The value is shown in a form such as `Ctrl+Alt+R`.
-- Given valid values, when the user saves, then `config.json` is replaced atomically and the values apply immediately: a changed hotkey is registered without a restart, and speed, volume and max characters apply to the next read.
-- Given the new hotkey is already used by another app, then nothing is written, the old hotkey keeps working, and the window shows an error.
+- Given valid values, when the user saves, then `config.json` is replaced atomically and the values apply immediately: a changed hotkey is registered without a restart, speed, volume and max characters apply to the next read, and a changed voice starts the new Piper engine before the old one stops.
+- Given the new hotkey is already used by another app, or the new voice cannot be loaded, then nothing is written, the previous hotkey and voice keep working, and the window shows an error.
 - Given speed outside `0.5`-`2.0`, volume outside `0.0`-`1.5`, or `max_chars < 1`, then nothing is written and the window shows an error.
 - The window makes no network requests. The app stays fully offline.
 
 ## 2.7 Screens / API surface
 - One screen: the settings window (F5), opened from the tray and hidden on close. There is no main window.
-- The window talks to the app through three Tauri commands (`get_settings`, `save_settings`, `close_settings`) and one `settings-hidden` event that resets unsaved edits when the window is hidden.
+- The window talks to the app through five Tauri commands (`get_settings`, `save_settings`, `close_settings`, `list_voices`, `preview_voice`) and one `settings-hidden` event that resets unsaved edits when the window is hidden.
 - Esc to stop is **not** in v1. Reason: a global Esc hook would break Esc in other apps. Only the hotkey stops speech.
 
 ## 2.8 Non-goals for v1
 - macOS and Linux builds
-- Voice switching or a voice file picker in Settings (one fixed voice)
-- Other languages (English only, one voice)
+- Voice download, voice training, or a native file picker (voices are files dropped into the voices folder)
+- Automatic voice switching or voice fallback
 - Kokoro or any second engine
-- Voice fallback
 - Highlighting the spoken word
 - Reading queue or history
 - Autostart with Windows
@@ -141,6 +142,7 @@ src-tauri/src/
   app.rs             wiring: hotkey -> flow -> state
   config.rs          Config load/validate/save (pure parts unit-tested)
   settings.rs        settings window commands + validation (pure parts unit-tested)
+  voices.rs          voice discovery, friendly names, path validation
   sentences.rs       sentence splitter (pure, unit-tested)
   speech/
     mod.rs           trait SpeechEngine
@@ -152,7 +154,8 @@ src-tauri/src/
 ```
 - All Windows-specific code lives in `platform/windows.rs`. This keeps later macOS and Linux work small.
 - The settings window is the only UI: plain HTML/CSS/JS in `dist/`, loaded by Tauri. No frontend framework, dev server, or network access.
-- Settings are validated before they are persisted; `config.json` is replaced atomically. A hotkey change is registered before the old hotkey is removed, so a conflict leaves the app unchanged.
+- Settings are validated before they are persisted; `config.json` is replaced atomically. A hotkey change is registered before the old hotkey is removed, and a voice change starts the new engine before the old one is stopped, so a conflict or load failure leaves the app unchanged.
+- Voices are discovered from `%APPDATA%\SpeakIt\voices` plus the installed `voices` folder. A file is listed only when `<name>.onnx` has a matching `<name>.onnx.json` sidecar. Voices are never downloaded or silently substituted.
 - The app talks to speech only through the `SpeechEngine` trait, so Kokoro can be added later.
 - No `unwrap()` or `expect()` outside tests. Return errors and log them.
 - Never log the selected text. Log only its length. (The text may be private.)

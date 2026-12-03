@@ -74,3 +74,11 @@ Rules for every phase: plan first and list assumptions before code. Run `cargo f
 - **Done when:** hotkey, speed, volume and max characters can be changed and survive a restart; a conflicting hotkey is rejected with the old hotkey still working; the voice path is read-only; the window makes no network requests; fmt, clippy, test and build pass.
 - **Report back:** editable fields and ranges; how hotkey conflicts are handled; a description or screenshot of the window.
 - **Commit:** `feat: settings window for hotkey and speech options`
+
+## Phase 9: Voice switcher
+- **Goal:** choose and preview a Piper voice in the settings window without editing `config.json`.
+- **Tasks:** scan `%APPDATA%\SpeakIt\voices` and the installed `voices` folder for `.onnx` files with a matching `.onnx.json`; show friendly names; add **Refresh**; add **Preview** using the current speed and volume; add `list_voices` and `preview_voice` commands; start the new engine before stopping the old one; roll back the voice if the switch or config save fails.
+- **Files likely touched:** `dist/`, `settings.rs`, `voices.rs`, `app.rs`, `speech/mod.rs`, `speech/piper.rs`, `config.rs`.
+- **Done when:** the selected voice survives a restart; a missing sidecar or unloadable voice is rejected with the previous voice still working; Preview does not change `config.json` and the hotkey stops it; the window makes no network requests; fmt, clippy, test and build pass.
+- **Report back:** how voices are discovered and named; preview and rollback behavior; the installer size.
+- **Commit:** `feat: voice switcher with preview`

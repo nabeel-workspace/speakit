@@ -70,13 +70,24 @@
           <p class="hint">Selections longer than this are cut at the last sentence before the limit.</p>
         </section>
 
-        <section class="panel panel-muted">
+        <section class="panel">
           <div class="panel-head">
-            <span class="label">Voice</span>
-            <span class="tag tag-muted">Fixed</span>
+            <label for="voice-select">Voice</label>
+            <span class="tag">One at a time</span>
           </div>
-          <p id="voice-path" class="path">Loading…</p>
-          <p class="hint">SpeakIt always uses this one voice. It never switches or falls back.</p>
+          <div class="voice-row">
+            <select id="voice-select"></select>
+            <button type="button" id="refresh-voices" class="btn btn-small">Refresh</button>
+          </div>
+          <div class="voice-preview-row">
+            <p id="voice-path" class="path"></p>
+            <button type="button" id="preview-voice" class="btn btn-small">Preview</button>
+          </div>
+          <p class="hint">
+            Preview speaks a sample without changing the saved voice. Add
+            <code>.onnx</code> and <code>.onnx.json</code> files to
+            <span id="voices-dir" class="mono">the voices folder</span>, then Refresh.
+          </p>
         </section>
 
         <p id="status" class="status" role="status" aria-live="polite"></p>

@@ -6,6 +6,7 @@ mod platform;
 mod sentences;
 mod settings;
 mod speech;
+mod voices;
 
 use std::ffi::OsStr;
 use std::path::PathBuf;

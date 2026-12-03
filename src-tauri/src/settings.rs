@@ -1,20 +1,26 @@
-use crate::app::register_global_hotkey;
+use crate::app::{register_global_hotkey, SpeechRuntime};
 use crate::config::{self, Config};
 use crate::speech::LiveSettings;
+use crate::voices::{self, VoiceInfo};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 const SETTINGS_WINDOW_LABEL: &str = "settings";
+const VOICE_REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Shared, mutable application settings used by the window and the speech worker.
 pub struct AppSettings {
     pub config: Mutex<Config>,
     pub config_path: PathBuf,
     pub live: Arc<Mutex<LiveSettings>>,
+    pub voice_dirs: Vec<PathBuf>,
+    pub voices_dir: PathBuf,
 }
 
 /// Values shown in the settings window.
@@ -26,20 +32,37 @@ pub struct SettingsView {
     pub volume: f64,
     pub max_chars: usize,
     pub voice_model_path: String,
+    pub voices: Vec<VoiceInfo>,
+    pub voices_dir: String,
     pub config_path: String,
 }
 
 impl SettingsView {
-    fn from_config(config: &Config, config_path: &Path) -> Self {
+    fn from_config(
+        config: &Config,
+        config_path: &Path,
+        voices: Vec<VoiceInfo>,
+        voices_dir: &Path,
+    ) -> Self {
         Self {
             hotkey: config.hotkey.clone(),
             speed: config.speed,
             volume: config.volume,
             max_chars: config.max_chars,
             voice_model_path: config.voice_model_path.clone(),
+            voices,
+            voices_dir: voices_dir.display().to_string(),
             config_path: config_path.display().to_string(),
         }
     }
+}
+
+/// Voice list returned by the Refresh button.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceList {
+    pub voices: Vec<VoiceInfo>,
+    pub voices_dir: String,
 }
 
 /// Values posted by the settings window.
@@ -50,6 +73,7 @@ pub struct SettingsInput {
     pub speed: f64,
     pub volume: f64,
     pub max_chars: usize,
+    pub voice_model_path: String,
 }
 
 /// Settings that passed validation, with a trimmed hotkey.
@@ -59,6 +83,7 @@ pub struct ValidatedSettings {
     pub speed: f64,
     pub volume: f64,
     pub max_chars: usize,
+    pub voice_model_path: String,
 }
 
 /// Validate every field before anything is persisted or re-registered.
@@ -96,11 +121,19 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
         return Err("Max characters must be at least 1.".to_string());
     }
 
+    let voice_path = input.voice_model_path.trim();
+    if voice_path.is_empty() {
+        return Err("Choose a voice.".to_string());
+    }
+    let voice_path = PathBuf::from(voice_path);
+    voices::validate_voice_path(&voice_path)?;
+
     Ok(ValidatedSettings {
         hotkey,
         speed: input.speed,
         volume: input.volume,
         max_chars: input.max_chars,
+        voice_model_path: voice_path.to_string_lossy().into_owned(),
     })
 }
 
@@ -168,6 +201,11 @@ pub fn open_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn collect_view(state: &AppSettings, config: &Config) -> SettingsView {
+    let voices = voices::collect_voices(&state.voice_dirs, Path::new(&config.voice_model_path));
+    SettingsView::from_config(config, &state.config_path, voices, &state.voices_dir)
+}
+
 /// Return the current settings to the window.
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppSettings>) -> Result<SettingsView, String> {
@@ -175,7 +213,34 @@ pub fn get_settings(state: State<'_, AppSettings>) -> Result<SettingsView, Strin
         .config
         .lock()
         .map_err(|_| "Settings are unavailable.".to_string())?;
-    Ok(SettingsView::from_config(&config, &state.config_path))
+    Ok(collect_view(&state, &config))
+}
+
+/// Rescan the voice folders without changing any settings.
+#[tauri::command]
+pub fn list_voices(state: State<'_, AppSettings>) -> Result<VoiceList, String> {
+    let config = state
+        .config
+        .lock()
+        .map_err(|_| "Settings are unavailable.".to_string())?;
+    Ok(VoiceList {
+        voices: voices::collect_voices(&state.voice_dirs, Path::new(&config.voice_model_path)),
+        voices_dir: state.voices_dir.display().to_string(),
+    })
+}
+
+/// Speak a short sample with `path` without changing the saved voice.
+#[tauri::command]
+pub async fn preview_voice(
+    runtime: State<'_, Mutex<Option<SpeechRuntime>>>,
+    path: String,
+) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    voices::validate_voice_path(&path)?;
+    let rx = request_voice_preview(runtime.inner(), path)?;
+    tauri::async_runtime::spawn_blocking(move || wait_for_voice_result(rx, "Preview"))
+        .await
+        .map_err(|err| format!("Preview task failed: {err}"))?
 }
 
 /// Validate, persist, and apply settings without restarting the app.
@@ -183,6 +248,7 @@ pub fn get_settings(state: State<'_, AppSettings>) -> Result<SettingsView, Strin
 pub fn save_settings(
     app: AppHandle,
     state: State<'_, AppSettings>,
+    runtime: State<'_, Mutex<Option<SpeechRuntime>>>,
     input: SettingsInput,
 ) -> Result<SettingsView, String> {
     let validated = validate_input(&input)?;
@@ -197,6 +263,8 @@ pub fn save_settings(
     let new_shortcut = Shortcut::from_str(&validated.hotkey)
         .map_err(|err| format!("Hotkey is not valid: {err}"))?;
     let hotkey_changed = old_shortcut != new_shortcut;
+    let old_voice = config.voice_model_path.clone();
+    let voice_changed = !same_voice_path(&old_voice, &validated.voice_model_path);
 
     // Register the new hotkey while the old one still works, so a conflict
     // leaves the app unchanged.
@@ -209,17 +277,49 @@ pub fn save_settings(
         })?;
     }
 
+    let mut voice_switched = false;
+    if voice_changed {
+        match request_voice_change(runtime.inner(), PathBuf::from(&validated.voice_model_path)) {
+            Ok(Some(rx)) => match wait_for_voice_result(rx, "Voice switch") {
+                Ok(()) => voice_switched = true,
+                Err(err) => {
+                    if hotkey_changed {
+                        let _ = app.global_shortcut().unregister(new_shortcut);
+                    }
+                    return Err(err);
+                }
+            },
+            Ok(None) => {
+                tracing::warn!("Voice engine is not running; the new voice applies after restart");
+            }
+            Err(err) => {
+                if hotkey_changed {
+                    let _ = app.global_shortcut().unregister(new_shortcut);
+                }
+                return Err(err);
+            }
+        }
+    }
+
     let mut updated = config.clone();
     updated.hotkey = validated.hotkey;
     updated.speed = validated.speed;
     updated.volume = validated.volume;
     updated.max_chars = validated.max_chars;
+    updated.voice_model_path = validated.voice_model_path;
 
     if let Err(err) = config::save_to_path(&state.config_path, &updated) {
         // The old shortcut was never unregistered, so dropping the new one is
         // enough to leave the previous hotkey working.
         if hotkey_changed {
             let _ = app.global_shortcut().unregister(new_shortcut);
+        }
+        if voice_switched {
+            if let Ok(Some(rx)) = request_voice_change(runtime.inner(), PathBuf::from(&old_voice)) {
+                if let Err(revert_err) = wait_for_voice_result(rx, "Restore previous voice") {
+                    tracing::error!(error = %revert_err, "Failed to restore the previous voice");
+                }
+            }
         }
         return Err(format!("Could not save settings: {err}"));
     }
@@ -246,10 +346,47 @@ pub fn save_settings(
         speed = updated.speed,
         volume = updated.volume,
         max_chars = updated.max_chars,
+        voice = %updated.voice_model_path,
         "Settings saved"
     );
 
-    Ok(SettingsView::from_config(&updated, &state.config_path))
+    Ok(collect_view(&state, &updated))
+}
+
+fn request_voice_preview(
+    runtime: &Mutex<Option<SpeechRuntime>>,
+    path: PathBuf,
+) -> Result<Receiver<Result<(), String>>, String> {
+    let guard = runtime
+        .lock()
+        .map_err(|_| "Voice engine is unavailable.".to_string())?;
+    match guard.as_ref() {
+        Some(rt) => rt.begin_voice_preview(path),
+        None => Err("Voice engine is not running. Restart SpeakIt and try again.".to_string()),
+    }
+}
+
+fn request_voice_change(
+    runtime: &Mutex<Option<SpeechRuntime>>,
+    path: PathBuf,
+) -> Result<Option<Receiver<Result<(), String>>>, String> {
+    let guard = runtime
+        .lock()
+        .map_err(|_| "Voice engine is unavailable.".to_string())?;
+    match guard.as_ref() {
+        Some(rt) => rt.begin_voice_change(path).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn wait_for_voice_result(rx: Receiver<Result<(), String>>, action: &str) -> Result<(), String> {
+    rx.recv_timeout(VOICE_REQUEST_TIMEOUT)
+        .map_err(|_| format!("{action} timed out. Check the voice file and try again."))?
+        .map_err(|err| format!("{action} failed: {err}"))
+}
+
+fn same_voice_path(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
 }
 
 /// Hide the settings window; the tray app keeps running.
@@ -269,6 +406,20 @@ pub fn close_settings(app: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
+
+    fn test_voice() -> &'static Path {
+        static VOICE: OnceLock<PathBuf> = OnceLock::new();
+        VOICE.get_or_init(|| {
+            let dir =
+                std::env::temp_dir().join(format!("speakit-settings-voice-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("create voice dir");
+            let model = dir.join("en_US-amy-medium.onnx");
+            std::fs::write(&model, b"model").expect("write voice");
+            std::fs::write(voices::sidecar_path(&model), b"{}").expect("write sidecar");
+            model
+        })
+    }
 
     fn input(hotkey: &str, speed: f64, volume: f64, max_chars: usize) -> SettingsInput {
         SettingsInput {
@@ -276,6 +427,7 @@ mod tests {
             speed,
             volume,
             max_chars,
+            voice_model_path: test_voice().to_string_lossy().into_owned(),
         }
     }
 
@@ -287,6 +439,10 @@ mod tests {
         assert_eq!(validated.speed, 1.0);
         assert_eq!(validated.volume, 1.0);
         assert_eq!(validated.max_chars, 20_000);
+        assert_eq!(
+            validated.voice_model_path,
+            test_voice().display().to_string()
+        );
     }
 
     #[test]
@@ -335,5 +491,24 @@ mod tests {
     #[test]
     fn rejects_zero_max_chars() {
         assert!(validate_input(&input("Ctrl+Alt+R", 1.0, 1.0, 0)).is_err());
+    }
+
+    #[test]
+    fn rejects_empty_missing_or_incomplete_voice() {
+        let mut settings = input("Ctrl+Alt+R", 1.0, 1.0, 100);
+
+        settings.voice_model_path = String::new();
+        assert!(validate_input(&settings).is_err());
+
+        settings.voice_model_path = test_voice()
+            .with_file_name("missing.onnx")
+            .display()
+            .to_string();
+        assert!(validate_input(&settings).is_err());
+
+        let no_sidecar = test_voice().with_file_name("no-sidecar.onnx");
+        std::fs::write(&no_sidecar, b"model").expect("write model");
+        settings.voice_model_path = no_sidecar.display().to_string();
+        assert!(validate_input(&settings).is_err());
     }
 }
