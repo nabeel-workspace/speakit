@@ -82,3 +82,11 @@ Rules for every phase: plan first and list assumptions before code. Run `cargo f
 - **Done when:** the selected voice survives a restart; a missing sidecar or unloadable voice is rejected with the previous voice still working; Preview does not change `config.json` and the hotkey stops it; the window makes no network requests; fmt, clippy, test and build pass.
 - **Report back:** how voices are discovered and named; preview and rollback behavior; the installer size.
 - **Commit:** `feat: voice switcher with preview`
+
+## Phase 10: Optional read-aloud beep
+- **Goal:** give audible feedback at the start and end of a read, with a Settings switch.
+- **Tasks:** add `beep` (default `true`) to `Config`, `LiveSettings`, the settings view/input and the settings checkbox; generate a short 880 Hz tone in Rust and play it through `AudioPlayer` before the first sentence and after a normal finish; skip the closing beep on stop, failure, preview or empty selection; update docs and tests.
+- **Files likely touched:** `config.rs`, `settings.rs`, `app.rs`, `speech/mod.rs`, `speech/player.rs`, `dist/`.
+- **Done when:** the beep plays on both ends of a normal read; turning it off removes both; the choice survives a restart and applies to the next read; stopping mid-read does not add a trailing beep; no new dependencies; fmt, clippy, test and build pass.
+- **Report back:** beep shape and volume rule; where the toggle lives; test results.
+- **Commit:** `feat: optional read-aloud beep`

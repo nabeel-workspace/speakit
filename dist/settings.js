@@ -14,6 +14,7 @@
     volume: $("volume"),
     volumeValue: $("volume-value"),
     maxChars: $("max-chars"),
+    beep: $("beep"),
     voiceSelect: $("voice-select"),
     voicePath: $("voice-path"),
     voicesDir: $("voices-dir"),
@@ -161,6 +162,7 @@
     els.speed.value = String(view.speed);
     els.volume.value = String(view.volume);
     els.maxChars.value = String(view.maxChars);
+    els.beep.checked = Boolean(view.beep);
     els.speedValue.textContent = formatSpeed(view.speed);
     els.volumeValue.textContent = formatVolume(view.volume);
     populateVoices(view.voices, view.voiceModelPath);
@@ -315,6 +317,10 @@
     dirty = true;
   });
 
+  els.beep.addEventListener("change", () => {
+    dirty = true;
+  });
+
   els.voiceSelect.addEventListener("change", () => {
     els.voicePath.textContent = els.voiceSelect.value || "No voices found.";
     dirty = true;
@@ -397,6 +403,7 @@
           speed: Number(els.speed.value),
           volume: Number(els.volume.value),
           maxChars,
+          beep: els.beep.checked,
           voiceModelPath: voicePath,
         },
       });

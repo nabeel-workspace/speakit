@@ -49,6 +49,7 @@ No database. There are three small structures.
 | `speed` | number | `1.0` | allowed range 0.5 to 2.0. Higher = faster speech. Map this to Piper's own setting. |
 | `volume` | number | `1.0` | allowed range 0.0 to 1.5 |
 | `max_chars` | integer | `20000` | text longer than this is cut at the last sentence end before the limit |
+| `beep` | boolean | `true` | play a short beep before and after each read |
 
 Rules:
 - Missing file: create it with defaults.
@@ -109,7 +110,8 @@ Rules:
 
 ### F5: Settings window
 - Given the app is running, when the user chooses **Settings…** from the tray or double-clicks the tray icon, then one centered window titled "SpeakIt Settings" opens. Closing it hides the window and leaves the app running.
-- The window edits the hotkey, speed, volume, max characters and voice.
+- The window edits the hotkey, speed, volume, max characters, voice and whether to beep before and after a read.
+- Given the beep is on, a short tone plays before the first sentence and again when playback finishes. Stopping with the hotkey, a failed read, a preview and an empty selection do not add a trailing beep.
 - The voice list is built by scanning `%APPDATA%\SpeakIt\voices` and the installed `voices` folder for `.onnx` files that have a matching `.onnx.json` sidecar. Each entry shows a friendly name such as `Amy (US English, medium)`. **Refresh** rescans the folders, so adding files by hand needs no restart.
 - **Preview** speaks a fixed sample with the selected voice using the current speed and volume. It does not change the saved voice or `config.json`, and the normal hotkey stops it.
 - The hotkey is entered by pressing a combination with at least one modifier. Esc cancels recording. The value is shown in a form such as `Ctrl+Alt+R`.

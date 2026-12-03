@@ -3,7 +3,7 @@ use crate::platform::{self, SelectionError, SelectionOutcome};
 use crate::sentences::{self, has_speakable_content};
 use crate::settings::{self, AppSettings};
 use crate::speech::piper::PiperEngine;
-use crate::speech::player::AudioPlayer;
+use crate::speech::player::{beep_segment, AudioPlayer};
 use crate::speech::{EngineError, EngineSupervisor, LiveSettings, SpeechEngine, SpeechOptions};
 use std::collections::VecDeque;
 use std::error::Error;
@@ -370,8 +370,8 @@ fn run_speech_worker(
     loop {
         match rx.recv_timeout(LIVENESS_POLL_INTERVAL) {
             Ok(SpeechCmd::SpeakText { text, started_at }) => {
-                let (options, max_chars) = match live.lock() {
-                    Ok(settings) => (settings.options, settings.max_chars),
+                let (options, max_chars, beep) = match live.lock() {
+                    Ok(settings) => (settings.options, settings.max_chars, settings.beep),
                     Err(err) => {
                         tracing::error!(error = %err, "Live settings lock failed; using defaults");
                         (
@@ -380,6 +380,7 @@ fn run_speech_worker(
                                 volume: 1.0,
                             },
                             config::DEFAULT_MAX_CHARS,
+                            config::DEFAULT_BEEP,
                         )
                     }
                 };
@@ -395,6 +396,7 @@ fn run_speech_worker(
                     &text,
                     max_chars,
                     options,
+                    beep,
                     started_at,
                 );
             }
@@ -583,6 +585,7 @@ fn stream_text(
     text: &str,
     max_chars: usize,
     options: SpeechOptions,
+    beep: bool,
     request_start: Instant,
 ) {
     if !has_speakable_content(text) {
@@ -612,8 +615,15 @@ fn stream_text(
     let mut first_audio_logged = false;
     let mut sentence_index = 0usize;
     let mut max_inter_sentence_gap_ms = 0u64;
+    let mut failed = false;
 
     set_speaking_state(app, state, tray, SpeechState::Speaking);
+
+    if beep {
+        if let Err(err) = player.enqueue(gen_id, beep_segment(options.volume)) {
+            tracing::warn!(error = %err, "Could not queue the opening beep");
+        }
+    }
 
     loop {
         if player.current_generation() != gen_id {
@@ -649,6 +659,7 @@ fn stream_text(
                 let queued_before = player.queued_len(gen_id);
                 if let Err(err) = player.enqueue(gen_id, segment) {
                     tracing::error!(error = %err, "Failed to enqueue audio segment");
+                    failed = true;
                     break;
                 }
 
@@ -678,12 +689,24 @@ fn stream_text(
                 if matches!(err, crate::speech::EngineError::Dead(_)) {
                     engine_failed.store(true, Ordering::Release);
                 }
+                failed = true;
                 break;
             }
         }
     }
 
     player.wait_until_finished(gen_id);
+
+    // Close the read with the same beep, but only when it finished normally.
+    // A stop (generation changed) or a failure must stay silent.
+    if beep && !failed && sentence_index > 0 && player.current_generation() == gen_id {
+        if let Err(err) = player.enqueue(gen_id, beep_segment(options.volume)) {
+            tracing::warn!(error = %err, "Could not queue the closing beep");
+        } else {
+            player.wait_until_finished(gen_id);
+        }
+    }
+
     if let Ok(mut q) = queue.lock() {
         q.clear();
     }
@@ -783,6 +806,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         length_scale = outcome.config.piper_length_scale(),
                         volume = outcome.config.volume,
                         max_chars = outcome.config.max_chars,
+                        beep = outcome.config.beep,
                         "Loaded configuration"
                     );
                     if !outcome.warnings.is_empty() {
@@ -801,6 +825,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 loaded_cfg.piper_length_scale(),
                 loaded_cfg.volume as f32,
                 loaded_cfg.max_chars,
+                loaded_cfg.beep,
             )));
 
             let voices_dir = app_dir.join("voices");

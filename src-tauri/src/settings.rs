@@ -31,6 +31,7 @@ pub struct SettingsView {
     pub speed: f64,
     pub volume: f64,
     pub max_chars: usize,
+    pub beep: bool,
     pub voice_model_path: String,
     pub voices: Vec<VoiceInfo>,
     pub voices_dir: String,
@@ -49,6 +50,7 @@ impl SettingsView {
             speed: config.speed,
             volume: config.volume,
             max_chars: config.max_chars,
+            beep: config.beep,
             voice_model_path: config.voice_model_path.clone(),
             voices,
             voices_dir: voices_dir.display().to_string(),
@@ -73,6 +75,7 @@ pub struct SettingsInput {
     pub speed: f64,
     pub volume: f64,
     pub max_chars: usize,
+    pub beep: bool,
     pub voice_model_path: String,
 }
 
@@ -83,6 +86,7 @@ pub struct ValidatedSettings {
     pub speed: f64,
     pub volume: f64,
     pub max_chars: usize,
+    pub beep: bool,
     pub voice_model_path: String,
 }
 
@@ -133,6 +137,7 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
         speed: input.speed,
         volume: input.volume,
         max_chars: input.max_chars,
+        beep: input.beep,
         voice_model_path: voice_path.to_string_lossy().into_owned(),
     })
 }
@@ -306,6 +311,7 @@ pub fn save_settings(
     updated.speed = validated.speed;
     updated.volume = validated.volume;
     updated.max_chars = validated.max_chars;
+    updated.beep = validated.beep;
     updated.voice_model_path = validated.voice_model_path;
 
     if let Err(err) = config::save_to_path(&state.config_path, &updated) {
@@ -336,6 +342,7 @@ pub fn save_settings(
             updated.piper_length_scale(),
             updated.volume as f32,
             updated.max_chars,
+            updated.beep,
         );
     } else {
         tracing::warn!("Live settings lock failed; changes apply after restart");
@@ -346,6 +353,7 @@ pub fn save_settings(
         speed = updated.speed,
         volume = updated.volume,
         max_chars = updated.max_chars,
+        beep = updated.beep,
         voice = %updated.voice_model_path,
         "Settings saved"
     );
@@ -427,6 +435,7 @@ mod tests {
             speed,
             volume,
             max_chars,
+            beep: true,
             voice_model_path: test_voice().to_string_lossy().into_owned(),
         }
     }
@@ -439,6 +448,7 @@ mod tests {
         assert_eq!(validated.speed, 1.0);
         assert_eq!(validated.volume, 1.0);
         assert_eq!(validated.max_chars, 20_000);
+        assert!(validated.beep);
         assert_eq!(
             validated.voice_model_path,
             test_voice().display().to_string()

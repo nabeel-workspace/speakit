@@ -165,3 +165,11 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Live switch:** the worker starts the new `PiperEngine` first, then shuts down the old supervisor and replaces it. If the new model fails to load, the old engine keeps running. `config.json` is written only after the switch succeeds; if the write fails, the worker switches back to the previous voice.
 - **Threading:** `preview_voice` is async and waits on a blocking task so a long sample does not block the Tauri main thread. `save_settings` stays synchronous and waits up to 90 seconds for the worker.
 - **No new dependencies:** discovery uses `std::fs` and the already-present `serde_json`. No file-dialog, HTTP, telemetry, or voice-download code was added.
+
+### Phase 10 Decisions (Optional Beep)
+
+- **Plan:** add `beep` (default `true`) to `Config`, `SettingsView`, `SettingsInput`, `LiveSettings` and the settings checkbox; play one short generated tone before the first sentence and one after playback finishes; skip beeps for previews, empty selections, stopped reads, and failed reads; document the toggle.
+- **No new dependencies:** the beep is a 120 ms 880 Hz mono sine wave generated in Rust with 5 ms fades and played through the existing `AudioPlayer`. No Windows `Beep` API, no audio files, no network.
+- **Volume:** the beep amplitude follows the saved volume setting and is clamped below clipping. Volume `0` makes the beep silent, matching speech.
+- **Live toggle:** `LiveSettings` carries `beep`, so saving the checkbox applies to the next read without restarting Piper.
+- **End-beep rule:** the closing beep plays only when the same playback generation is still active, so pressing the hotkey to stop does not add a trailing beep.

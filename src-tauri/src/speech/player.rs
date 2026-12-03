@@ -201,6 +201,38 @@ impl Drop for AudioPlayer {
     }
 }
 
+/// Build a short, click-free sine beep scaled by `volume` (`0.0..=1.5`).
+pub fn beep_segment(volume: f32) -> AudioSegment {
+    const SAMPLE_RATE: u32 = 44_100;
+    const DURATION_MS: u32 = 120;
+    const FREQUENCY_HZ: f32 = 880.0;
+    const FADE_MS: u32 = 5;
+
+    let total = (SAMPLE_RATE * DURATION_MS / 1000) as usize;
+    let fade = (SAMPLE_RATE * FADE_MS / 1000) as usize;
+    let amplitude = (volume.clamp(0.0, 1.5) * 0.25).min(0.4);
+    let mut samples = Vec::with_capacity(total);
+
+    for index in 0..total {
+        let envelope = if index < fade {
+            index as f32 / fade as f32
+        } else if index + fade >= total {
+            (total - index) as f32 / fade as f32
+        } else {
+            1.0
+        }
+        .clamp(0.0, 1.0);
+        let phase = std::f32::consts::TAU * FREQUENCY_HZ * index as f32 / SAMPLE_RATE as f32;
+        samples.push(phase.sin() * amplitude * envelope);
+    }
+
+    AudioSegment {
+        sample_rate: SAMPLE_RATE,
+        channels: 1,
+        samples,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +264,22 @@ mod tests {
         assert_eq!(player.queued_len(gen1), 0);
 
         player.shutdown();
+    }
+
+    #[test]
+    fn beep_has_expected_shape_and_respects_volume() {
+        let beep = beep_segment(1.0);
+        assert_eq!(beep.sample_rate, 44_100);
+        assert_eq!(beep.channels, 1);
+        assert_eq!(beep.samples.len(), 44_100 * 120 / 1000);
+        assert!(beep.samples.iter().any(|sample| sample.abs() > 0.05));
+        assert!(beep.samples.iter().all(|sample| sample.abs() <= 0.4));
+        assert_eq!(beep.samples.first().copied(), Some(0.0));
+    }
+
+    #[test]
+    fn beep_is_silent_at_zero_volume() {
+        let beep = beep_segment(0.0);
+        assert!(beep.samples.iter().all(|sample| *sample == 0.0));
     }
 }

@@ -14,6 +14,7 @@ pub const DEFAULT_VOLUME: f64 = 1.0;
 pub const MIN_VOLUME: f64 = 0.0;
 pub const MAX_VOLUME: f64 = 1.5;
 pub const DEFAULT_MAX_CHARS: usize = 20_000;
+pub const DEFAULT_BEEP: bool = true;
 
 /// Application configuration loaded from `%APPDATA%\SpeakIt\config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -23,6 +24,7 @@ pub struct Config {
     pub speed: f64,
     pub volume: f64,
     pub max_chars: usize,
+    pub beep: bool,
 }
 
 /// Result of loading and validating `config.json`.
@@ -42,6 +44,7 @@ impl Config {
             speed: DEFAULT_SPEED,
             volume: DEFAULT_VOLUME,
             max_chars: DEFAULT_MAX_CHARS,
+            beep: DEFAULT_BEEP,
         }
     }
 
@@ -223,6 +226,19 @@ pub fn load_or_create(
         }
     }
 
+    if let Some(val) = map.get("beep") {
+        match val.as_bool() {
+            Some(v) => config.beep = v,
+            None => {
+                let msg = format!(
+                    "Invalid 'beep' in config.json (must be true or false); using default {DEFAULT_BEEP}"
+                );
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    }
+
     Ok(ConfigLoadOutcome {
         config,
         warnings,
@@ -316,7 +332,8 @@ mod tests {
             "voice_model_path": custom_voice.to_string_lossy(),
             "speed": 1.5,
             "volume": 0.8,
-            "max_chars": 5000
+            "max_chars": 5000,
+            "beep": false
         });
         fs::write(&config_path, json.to_string()).expect("write config");
 
@@ -331,6 +348,7 @@ mod tests {
         assert_eq!(outcome.config.speed, 1.5);
         assert_eq!(outcome.config.volume, 0.8);
         assert_eq!(outcome.config.max_chars, 5000);
+        assert!(!outcome.config.beep);
     }
 
     #[test]
@@ -504,6 +522,28 @@ mod tests {
         let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
         assert_eq!(outcome.warnings.len(), 1);
         assert_eq!(outcome.config, Config::default_with_voice(&default_voice));
+    }
+
+    #[test]
+    fn invalid_beep_uses_default_only() {
+        let dir = TempDirGuard::new("invalid_beep");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": default_voice.to_string_lossy(),
+            "speed": 1.0,
+            "volume": 1.0,
+            "max_chars": 20000,
+            "beep": "yes"
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.config.beep, DEFAULT_BEEP);
+        assert_eq!(outcome.config.max_chars, 20000);
     }
 
     #[test]

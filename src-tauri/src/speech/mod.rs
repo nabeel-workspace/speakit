@@ -24,16 +24,18 @@ pub struct SpeechOptions {
 pub struct LiveSettings {
     pub options: SpeechOptions,
     pub max_chars: usize,
+    pub beep: bool,
 }
 
 impl LiveSettings {
-    pub fn new(length_scale: f32, volume: f32, max_chars: usize) -> Self {
+    pub fn new(length_scale: f32, volume: f32, max_chars: usize, beep: bool) -> Self {
         Self {
             options: SpeechOptions {
                 length_scale,
                 volume,
             },
             max_chars,
+            beep,
         }
     }
 }

@@ -11,6 +11,7 @@ Open **Settings…** from the tray menu, or double-click the tray icon. The wind
 - **Volume** — `0%` to `150%`.
 - **Max characters** — selections longer than this are cut at the last sentence before the limit.
 - **Voice** — pick a Piper voice, **Refresh** the list, or **Preview** the selection.
+- **Beep** — play a short tone before and after each read. On by default; turn it off for silent starts and ends.
 
 ## Voices
 
