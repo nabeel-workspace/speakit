@@ -27,6 +27,7 @@ pub struct AppSettings {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
+    pub version: String,
     pub hotkey: String,
     pub speed: f64,
     pub volume: f64,
@@ -46,6 +47,7 @@ impl SettingsView {
         voices_dir: &Path,
     ) -> Self {
         Self {
+            version: env!("CARGO_PKG_VERSION").to_string(),
             hotkey: config.hotkey.clone(),
             speed: config.speed,
             volume: config.volume,

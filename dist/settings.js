@@ -167,7 +167,9 @@
     els.volumeValue.textContent = formatVolume(view.volume);
     populateVoices(view.voices, view.voiceModelPath);
     els.voicesDir.textContent = view.voicesDir;
-    els.configPath.textContent = `Config: ${view.configPath}`;
+    els.configPath.textContent = view.version
+      ? `SpeakIt ${view.version} · Config: ${view.configPath}`
+      : `Config: ${view.configPath}`;
     dirty = false;
   }
 

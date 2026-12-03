@@ -173,3 +173,12 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Volume:** the beep amplitude follows the saved volume setting and is clamped below clipping. Volume `0` makes the beep silent, matching speech.
 - **Live toggle:** `LiveSettings` carries `beep`, so saving the checkbox applies to the next read without restarting Piper.
 - **End-beep rule:** the closing beep plays only when the same playback generation is still active, so pressing the hotkey to stop does not add a trailing beep.
+
+### Phase 11 Decisions (Versioned Releases & Rollback)
+
+- **Version source of truth:** `src-tauri/tauri.conf.json` drives the installer filename; `src-tauri/Cargo.toml` drives `env!("CARGO_PKG_VERSION")`, which the Settings footer shows. `scripts/release.ps1` updates both together and refuses a version that is not greater than the current one.
+- **Version policy before 1.0.0:** a new feature bumps the minor version (`0.1.0` -> `0.2.0`), a bug fix bumps the patch version (`0.2.0` -> `0.2.1`), and a breaking change bumps the major version. `-Version x.y.z` is available for an explicit release.
+- **Release command:** `scripts/release.ps1` runs `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test`, then bumps the version and calls `scripts/build-installer.ps1`. `-SkipChecks` exists only for retrying a failed build; `-SkipBuild` updates the version files only.
+- **Installer archive:** `scripts/build-installer.ps1` copies the built installer to `installers/SpeakIt_<version>_x64-setup.exe` and relabels the copy Medium. `installers/` is gitignored because each file is about 110 MB. An existing archive is never overwritten: if the same version produces different bytes, the script stops and asks for a version bump.
+- **Rollback:** running an older installer replaces the current install. Tauri's config reference (checked 2026-12-03, https://v2.tauri.app/reference/config/#windowsconfig) documents `bundle.windows.allowDowngrades` defaulting to `true`, and the generated `src-tauri/target/release/nsis/x64/installer.nsi` contains `!define ALLOWDOWNGRADES "true"`. Settings in `%APPDATA%\SpeakIt\config.json` are not removed by the installer.
+- **Visibility:** the Settings footer shows `SpeakIt <version>` next to the config path, so the installed version is visible without opening Apps & features.

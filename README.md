@@ -47,10 +47,11 @@ Bundle `piper-tts` runtime dependencies and build the NSIS installer from `speak
 1. Install Piper runtime packages into `src-tauri/piper-site`:
    `python -m pip install --target src-tauri/piper-site piper-tts==1.8.0`
 2. Ensure `src-tauri/voices/en_US-amy-medium.onnx` and `.onnx.json` are present.
-3. Build the installer and relabel it as Medium integrity:
-   `powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1`
+3. Build a versioned release (bumps the version, checks the code, builds, and archives):
+   `powershell -ExecutionPolicy Bypass -File scripts/release.ps1`
 
-Output: `src-tauri/target/release/bundle/nsis/SpeakIt_0.1.0_x64-setup.exe`.
+Output: `src-tauri/target/release/bundle/nsis/SpeakIt_<version>_x64-setup.exe`,
+archived as `installers/SpeakIt_<version>_x64-setup.exe`.
 
 Do not build with `npx @tauri-apps/cli@2 build` alone: files created under
 `Documents\GitHub` inherit a Low integrity label, and a Low-integrity installer
@@ -58,6 +59,25 @@ cannot write to the Medium-integrity `%TEMP%` folder. NSIS then reports
 `Error writing temporary file. Make sure your temp folder is valid.` Running the
 installer as administrator hides the problem; the script fixes it. To relabel an
 existing installer without rebuilding, pass `-SkipBuild`.
+
+## Versions and rollback
+
+Every feature release gets its own version. Run:
+
+`powershell -ExecutionPolicy Bypass -File scripts/release.ps1`
+
+This bumps the minor version by default (`0.1.0` → `0.2.0`), keeps
+`src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` in sync, runs fmt, clippy
+and tests, builds the installer, and archives it under `installers/`. Use
+`-Part patch` for a bug fix, `-Part major` for a breaking change, or
+`-Version 0.3.0` for an explicit version. An archived installer is never
+overwritten.
+
+To roll back, run the older `installers/SpeakIt_<version>_x64-setup.exe`. Tauri's
+NSIS installer allows downgrades by default (`bundle.windows.allowDowngrades` is
+`true`), so it replaces the newer install. Your settings in
+`%APPDATA%\SpeakIt\config.json` are kept. The footer of the Settings window shows
+the running version.
 
 ## Logs
 

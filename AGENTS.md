@@ -27,6 +27,12 @@ Docs: docs/GOAL.md, docs/SPEC.md, docs/PHASES.md, docs/ASSUMPTIONS.md. Read them
 - Ask the user only when blocked.
 - Before saying a phase is done: run fmt, clippy, test, build. Then report what PHASES.md asks for.
 
+## Releases and rollback
+- Every feature build gets a new version. Run `scripts/release.ps1` (minor bump by default; `-Part patch` for fixes, `-Version x.y.z` when needed). It runs fmt, clippy and tests, keeps `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` in sync, builds the installer, and archives it under `installers/`.
+- Do not build a new feature with an unchanged version. An archived installer is never overwritten; if the same version produces different bytes, bump the version.
+- To roll back, run an older `installers/SpeakIt_<version>_x64-setup.exe`. Tauri's NSIS installer allows downgrades by default.
+- The user-facing feature is not done until the versioned installer has been built and archived.
+
 ## Agent skills
 
 ### Issue tracker

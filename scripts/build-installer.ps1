@@ -17,6 +17,10 @@
     need elevation for a per-user install. This script runs the Tauri build and
     then relabels the produced installer as Medium integrity.
 
+    The installer is also copied to installers/ under its versioned name so an
+    older build can be reinstalled to roll back. An existing archive is never
+    overwritten with different contents.
+
 .PARAMETER SkipBuild
     Only relabel an installer that was already built. Does not run Tauri.
 
@@ -36,6 +40,12 @@ $ErrorActionPreference = 'Stop'
 $repoRoot  = Split-Path -Parent $PSScriptRoot
 $bundleDir = Join-Path $repoRoot 'src-tauri\target\release\bundle\nsis'
 
+$conf = Get-Content -LiteralPath (Join-Path $repoRoot 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+$version = [string]$conf.version
+if ([string]::IsNullOrWhiteSpace($version)) {
+    throw 'Could not read the version from src-tauri/tauri.conf.json.'
+}
+
 if (-not $SkipBuild) {
     Push-Location $repoRoot
     try {
@@ -50,12 +60,12 @@ if (-not $SkipBuild) {
     }
 }
 
-$installer = Get-ChildItem -LiteralPath $bundleDir -Filter '*-setup.exe' -File -ErrorAction SilentlyContinue |
+$installer = Get-ChildItem -LiteralPath $bundleDir -Filter "*_${version}_x64-setup.exe" -File -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTimeUtc -Descending |
     Select-Object -First 1
 
 if (-not $installer) {
-    throw "No *-setup.exe found in '$bundleDir'. Run without -SkipBuild first."
+    throw "No installer for version $version found in '$bundleDir'. Run without -SkipBuild first."
 }
 
 Write-Host "Setting Medium integrity on $($installer.FullName)"
@@ -69,5 +79,39 @@ if (-not ($acl -match 'Mandatory Label\\Medium Mandatory Level')) {
     throw "Could not confirm Medium integrity on '$($installer.FullName)'."
 }
 
+# Keep one installer per version so an older build can be reinstalled.
+# Never overwrite an archived installer with different contents.
+$archiveDir = Join-Path $repoRoot 'installers'
+if (-not (Test-Path -LiteralPath $archiveDir)) {
+    New-Item -ItemType Directory -Path $archiveDir -Force | Out-Null
+}
+$archive = Join-Path $archiveDir $installer.Name
+
+if (Test-Path -LiteralPath $archive) {
+    $sourceHash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
+    $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+    if ($sourceHash -ne $archiveHash) {
+        throw "Version $version is already archived with different contents at '$archive'. Run scripts/release.ps1 to bump the version instead of overwriting the old installer."
+    }
+    Write-Host "Archive already up to date: $archive"
+}
+else {
+    Copy-Item -LiteralPath $installer.FullName -Destination $archive
+    Write-Host "Archived: $archive"
+}
+
+Write-Host "Setting Medium integrity on $archive"
+& icacls $archive /setintegritylevel M | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "icacls failed with exit code $LASTEXITCODE."
+}
+
+$archiveAcl = & icacls $archive
+if (-not ($archiveAcl -match 'Mandatory Label\\Medium Mandatory Level')) {
+    throw "Could not confirm Medium integrity on '$archive'."
+}
+
 Write-Host "Installer ready: $($installer.FullName)"
+Write-Host "Archived copy:  $archive"
+Write-Host "Rollback: run an older installer from '$archiveDir'."
 Write-Host 'Integrity level: Medium (no "Run as administrator" needed).'

@@ -90,3 +90,11 @@ Rules for every phase: plan first and list assumptions before code. Run `cargo f
 - **Done when:** the beep plays on both ends of a normal read; turning it off removes both; the choice survives a restart and applies to the next read; stopping mid-read does not add a trailing beep; no new dependencies; fmt, clippy, test and build pass.
 - **Report back:** beep shape and volume rule; where the toggle lives; test results.
 - **Commit:** `feat: optional read-aloud beep`
+
+## Phase 11: Versioned releases and rollback
+- **Goal:** give every feature build a distinct version and keep old installers so a bad build can be rolled back.
+- **Tasks:** add `scripts/release.ps1` to bump the minor version by default (patch for fixes, explicit version on request), keep `Cargo.toml` and `tauri.conf.json` in sync, run fmt/clippy/test, and call the build script; archive each installer under `installers/SpeakIt_<version>_x64-setup.exe` without overwriting older ones; show the running version in the Settings footer; document rollback and update `AGENTS.md`.
+- **Files likely touched:** `scripts/release.ps1`, `scripts/build-installer.ps1`, `.gitignore`, `README.md`, `AGENTS.md`, `settings.rs`, `dist/settings.js`, docs.
+- **Done when:** a feature release gets a new version in both files; the installer filename and archive use that version; re-running the same version cannot overwrite the archived installer; an older installer can be run to downgrade; Settings shows the running version; fmt, clippy, test and build pass.
+- **Report back:** versioning rules, archive path, rollback steps, and the released version.
+- **Commit:** `chore: version every release and archive installers`
