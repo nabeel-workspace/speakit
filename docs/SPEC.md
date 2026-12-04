@@ -38,7 +38,7 @@ The decision and reasons go in `ASSUMPTIONS.md`.
 Licence note: Piper is GPL-3.0. This is fine for personal use. If I ever share the app, I must check the licence terms first.
 
 ## 2.4 Data model
-No database. There are three small structures.
+No database. There are four small structures.
 
 **Config** (`%APPDATA%\SpeakIt\config.json`)
 
@@ -58,6 +58,8 @@ Rules:
 
 **SpeechState** (in memory): `Idle` or `Speaking`.
 
+**Interrupted read snapshot** (in memory): the captured selection text of the read that was speaking when the hotkey was pressed. Used only to detect a same-text stop. Cleared after the decision. Never logged.
+
 **Sentence queue** (in memory): ordered list of sentence strings for the current read. Cleared on stop.
 
 ## 2.5 User flows
@@ -75,9 +77,15 @@ Rules:
 10. App splits the text into sentences, state becomes `Speaking`, and playback starts.
 11. When all sentences are done, state becomes `Idle`.
 
-**Flow 2: stop**
+**Flow 2: hotkey while speaking**
 1. State is `Speaking`. User presses the hotkey again.
-2. App stops audio and clears the queue. State becomes `Idle`. No new read starts.
+2. App stops audio and clears the queue immediately. State becomes `Idle`.
+3. Unless the active sound is a **Preview**, the app captures the current selection (Flow 1 steps 4-9).
+4. If the captured text has speakable content and differs from the interrupted read's text, the app splits it into sentences, state becomes `Speaking`, and playback starts.
+5. If nothing (or only spaces/symbols) is selected, or the captured text is exactly the same as the interrupted read, the app stays `Idle`. No "No text selected" tooltip is shown.
+6. If the capture fails, the app stays `Idle` and shows the existing tooltip ("Clipboard busy").
+
+Stopping happens before capture, so the 300 ms stop target is kept. Every press while speaking sends Ctrl+C and touches the clipboard.
 
 **Flow 3: quit**
 1. Right-click tray icon, Quit.
@@ -93,9 +101,16 @@ Rules:
 - Edge: another program holds the clipboard open and the app cannot read it: retry up to 3 times with 50 ms gaps, then log an error and show tooltip "Clipboard busy".
 - Edge: the hotkey is already used by another app: on startup, show a tray notification "Hotkey in use: change it in Settings" and keep running (tray + Quit still work).
 
-### F2: Hotkey stops speech
-- Given state is `Speaking`, when the user presses the hotkey, then sound stops within 300 ms and state is `Idle`.
-- Given state is `Speaking` and the user presses the hotkey, then no new selection read happens on that press.
+### F2: Hotkey while speaking switches or stops
+- Given state is `Speaking` and a different selection is captured, when the user presses the hotkey, then the old sound stops within 300 ms and the new selection starts playing.
+- Given state is `Speaking` and nothing (or only spaces/symbols) is selected, when the user presses the hotkey, then sound stops within 300 ms, state is `Idle`, no new read starts, and no "No text selected" tooltip appears.
+- Given state is `Speaking` and the captured text is exactly the same as the interrupted read, when the user presses the hotkey, then sound stops and does not restart.
+- Given state is `Speaking` and the selection capture fails, when the user presses the hotkey, then sound stops and the existing error tooltip ("Clipboard busy") appears.
+- Given state is `Speaking` and a voice preview is playing, when the user presses the hotkey, then the preview stops and no selection capture runs.
+- Edge: an extra hotkey press during the switch capture is ignored.
+- Edge: a press during the pre-audio gap (after capture, before the first sound) is unchanged in v1.
+- Every press while speaking sends Ctrl+C and touches the clipboard. This is accepted so any app can be read.
+- Given a switch with `beep` on, the new read plays the opening beep and the interrupted read does not play a closing beep.
 
 ### F3: Tray icon
 - The tray menu has two items: **Settings…** and **Quit**.
@@ -123,7 +138,7 @@ Rules:
 ## 2.7 Screens / API surface
 - One screen: the settings window (F5), opened from the tray and hidden on close. There is no main window.
 - The window talks to the app through five Tauri commands (`get_settings`, `save_settings`, `close_settings`, `list_voices`, `preview_voice`) and one `settings-hidden` event that resets unsaved edits when the window is hidden.
-- Esc to stop is **not** in v1. Reason: a global Esc hook would break Esc in other apps. Only the hotkey stops speech.
+- Esc to stop is **not** in v1. Reason: a global Esc hook would break Esc in other apps. Only the hotkey stops speech or switches to a new selection.
 
 ## 2.8 Non-goals for v1
 - macOS and Linux builds

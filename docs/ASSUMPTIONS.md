@@ -182,3 +182,13 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Installer archive:** `scripts/build-installer.ps1` copies the built installer to `installers/SpeakIt_<version>_x64-setup.exe` and relabels the copy Medium. `installers/` is gitignored because each file is about 110 MB. An existing archive is never overwritten: if the same version produces different bytes, the script stops and asks for a version bump.
 - **Rollback:** running an older installer replaces the current install. Tauri's config reference (checked 2026-12-03, https://v2.tauri.app/reference/config/#windowsconfig) documents `bundle.windows.allowDowngrades` defaulting to `true`, and the generated `src-tauri/target/release/nsis/x64/installer.nsi` contains `!define ALLOWDOWNGRADES "true"`. Settings in `%APPDATA%\SpeakIt\config.json` are not removed by the installer.
 - **Visibility:** the Settings footer shows `SpeakIt <version>` next to the config path, so the installed version is visible without opening Apps & features.
+
+### Hotkey switch-on-new-selection (issue #9, 2026-12-05)
+
+- **Behavior:** pressing the hotkey while `Speaking` stops the current read immediately, then captures the current selection. A different selection starts a new read; nothing, whitespace/symbols only, or the exact same text leaves the app `Idle`.
+- **Why stop first:** capturing before stopping would delay a stop by up to the 300 ms key-release wait plus the 500 ms clipboard poll, breaking the 300 ms stop target in `GOAL.md`.
+- **Accepted cost:** every press while speaking now sends `Ctrl+C` and briefly writes a marker to the clipboard, including presses meant only to stop. In a terminal, that Ctrl+C can interrupt a running command. Windows UI Automation was rejected for v1 because it needs a new dependency and is not universal across apps.
+- **Same-text rule:** exact string match against the selection text of the read that was actively speaking when the hotkey was pressed. The snapshot is cleared after the decision, so after a stop the same text reads normally again.
+- **Feedback:** a no-selection or same-text stop is silent. A real capture failure shows the existing "Clipboard busy" tooltip. A switch plays the normal opening beep for the new read and no closing beep for the interrupted read.
+- **Scope:** the behavior is always on (no new config field). A voice preview is not a read: the hotkey only stops it. The pre-audio gap (after capture, before the first sound) is unchanged, and an extra press during the switch capture is ignored.
+- **No new dependencies:** the existing selection capture and clipboard restore path is reused.
