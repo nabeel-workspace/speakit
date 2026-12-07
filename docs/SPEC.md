@@ -108,8 +108,8 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 - Given state is `Speaking` and the clipboard is busy, when the user presses the hotkey, then sound stops and the existing error tooltip ("Clipboard busy") appears. Other capture errors are logged.
 - Given state is `Speaking` and a voice preview is playing, when the user presses the hotkey, then the preview stops and no selection capture runs.
 - Edge: an extra hotkey press during the switch capture is ignored.
-- Edge: a press in the short window after a switch capture finishes and before the new read sets `Speaking` (while the worker finishes any in-flight synthesis) is unchanged in v1.
-- Every press while speaking sends Ctrl+C and touches the clipboard. This is accepted so any app can be read.
+- Edge: a press in the short window after a switch capture finishes and before the new read sets `Speaking` (while the worker finishes any in-flight synthesis) is ignored, so the new selection is not read twice.
+- Every press while speaking that is not a voice preview sends Ctrl+C and touches the clipboard. This is accepted so any app can be read.
 - A switch starts the new read after any in-flight sentence synthesis finishes. The audio stop itself is still within 300 ms.
 - Given a switch with `beep` on, the new read plays the opening beep and the interrupted read does not play a closing beep.
 

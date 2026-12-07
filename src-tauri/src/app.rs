@@ -39,10 +39,19 @@ pub enum SpeechState {
 
 /// What is currently producing sound, so the hotkey can tell a selection read
 /// from a preview and compare a new selection with the interrupted read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum SpeakingSource {
     Selection(String),
     Preview,
+}
+
+impl std::fmt::Debug for SpeakingSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Selection(text) => write!(f, "Selection(text_len={})", text.chars().count()),
+            Self::Preview => write!(f, "Preview"),
+        }
+    }
 }
 
 enum SpeechCmd {
@@ -66,6 +75,7 @@ pub(crate) struct SpeechRuntime {
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
     active_source: Arc<Mutex<Option<SpeakingSource>>>,
+    switch_pending: Arc<AtomicBool>,
     queue: Arc<Mutex<VecDeque<String>>>,
     tooltip_epoch: Arc<AtomicU64>,
     capture_in_progress: Arc<AtomicBool>,
@@ -90,6 +100,8 @@ impl SpeechRuntime {
         let state_worker = Arc::clone(&state);
         let active_source = Arc::new(Mutex::new(None));
         let active_source_worker = Arc::clone(&active_source);
+        let switch_pending = Arc::new(AtomicBool::new(false));
+        let switch_pending_worker = Arc::clone(&switch_pending);
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let queue_worker = Arc::clone(&queue);
         let tooltip_epoch = Arc::new(AtomicU64::new(0));
@@ -113,6 +125,7 @@ impl SpeechRuntime {
                     player_worker,
                     state_worker,
                     active_source_worker,
+                    switch_pending_worker,
                     queue_worker,
                     engine_failed_worker,
                     rx,
@@ -125,6 +138,7 @@ impl SpeechRuntime {
             player,
             state,
             active_source,
+            switch_pending,
             queue,
             tooltip_epoch,
             capture_in_progress,
@@ -184,6 +198,15 @@ impl SpeechRuntime {
 
     fn handle_hotkey_pressed(&self) {
         let hotkey_pressed_at = Instant::now();
+
+        // A switch has queued the new read but the speech worker has not started
+        // it yet. Ignore presses here instead of treating the app as idle and
+        // queueing the same selection twice.
+        if self.switch_pending.load(Ordering::Acquire) {
+            tracing::info!("Ignoring hotkey while the new read is starting");
+            return;
+        }
+
         let speaking = self.current_state() == SpeechState::Speaking;
 
         if speaking {
@@ -193,9 +216,7 @@ impl SpeechRuntime {
             match source {
                 Some(SpeakingSource::Preview) => return,
                 Some(SpeakingSource::Selection(interrupted)) => {
-                    if self.engine_failed.load(Ordering::Acquire) {
-                        tracing::error!("Voice engine stopped; ignoring hotkey read request");
-                        notify_user(&self.app, "Voice engine stopped");
+                    if self.engine_failed_guard() {
                         return;
                     }
                     self.start_capture(hotkey_pressed_at, Some(interrupted));
@@ -209,13 +230,21 @@ impl SpeechRuntime {
             return;
         }
 
-        if self.engine_failed.load(Ordering::Acquire) {
-            tracing::error!("Voice engine stopped; ignoring hotkey read request");
-            notify_user(&self.app, "Voice engine stopped");
+        if self.engine_failed_guard() {
             return;
         }
 
         self.start_capture(hotkey_pressed_at, None);
+    }
+
+    /// Report a dead voice engine and tell the caller to skip the read request.
+    fn engine_failed_guard(&self) -> bool {
+        if !self.engine_failed.load(Ordering::Acquire) {
+            return false;
+        }
+        tracing::error!("Voice engine stopped; ignoring hotkey read request");
+        notify_user(&self.app, "Voice engine stopped");
+        true
     }
 
     fn start_capture(&self, hotkey_pressed_at: Instant, interrupted: Option<String>) {
@@ -233,6 +262,7 @@ impl SpeechRuntime {
         let state = Arc::clone(&self.state);
         let tooltip_epoch = Arc::clone(&self.tooltip_epoch);
         let capture_flag = Arc::clone(&self.capture_in_progress);
+        let switch_pending = Arc::clone(&self.switch_pending);
 
         if let Err(err) = thread::Builder::new()
             .name("speakit-capture".to_string())
@@ -242,6 +272,7 @@ impl SpeechRuntime {
                     &tray,
                     &state,
                     &tooltip_epoch,
+                    &switch_pending,
                     &tx,
                     hotkey_pressed_at,
                     interrupted,
@@ -309,11 +340,13 @@ fn decide_after_capture(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_selection_capture(
     app: &AppHandle,
     tray: &TrayIcon,
     state: &Arc<Mutex<SpeechState>>,
     tooltip_epoch: &Arc<AtomicU64>,
+    switch_pending: &Arc<AtomicBool>,
     tx: &Sender<SpeechCmd>,
     hotkey_pressed_at: Instant,
     interrupted: Option<String>,
@@ -335,10 +368,19 @@ fn run_selection_capture(
                 capture_ms,
                 "Captured selected text"
             );
+            let is_switch = interrupted.is_some();
+            if is_switch {
+                // Set before the worker can see the command, so a press in the
+                // gap before `stream_text` marks the app as speaking is ignored.
+                switch_pending.store(true, Ordering::Release);
+            }
             if let Err(err) = tx.send(SpeechCmd::SpeakText {
                 text,
                 started_at: hotkey_pressed_at,
             }) {
+                if is_switch {
+                    switch_pending.store(false, Ordering::Release);
+                }
                 tracing::error!(error = %err, "Failed to send captured text to speech worker");
                 notify_user(app, "Voice engine stopped");
             }
@@ -466,6 +508,7 @@ fn run_speech_worker(
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
     active_source: Arc<Mutex<Option<SpeakingSource>>>,
+    switch_pending: Arc<AtomicBool>,
     queue: Arc<Mutex<VecDeque<String>>>,
     engine_failed: Arc<AtomicBool>,
     rx: Receiver<SpeechCmd>,
@@ -509,6 +552,7 @@ fn run_speech_worker(
                     &player,
                     &state,
                     &active_source,
+                    &switch_pending,
                     &queue,
                     &engine_failed,
                     &text,
@@ -704,6 +748,7 @@ fn stream_text(
     player: &AudioPlayer,
     state: &Arc<Mutex<SpeechState>>,
     active_source: &Arc<Mutex<Option<SpeakingSource>>>,
+    switch_pending: &Arc<AtomicBool>,
     queue: &Arc<Mutex<VecDeque<String>>>,
     engine_failed: &Arc<AtomicBool>,
     text: &str,
@@ -713,6 +758,7 @@ fn stream_text(
     request_start: Instant,
 ) {
     if !has_speakable_content(text) {
+        switch_pending.store(false, Ordering::Release);
         return;
     }
 
@@ -727,6 +773,7 @@ fn stream_text(
     }
 
     if split.sentences.is_empty() {
+        switch_pending.store(false, Ordering::Release);
         return;
     }
 
@@ -746,6 +793,9 @@ fn stream_text(
         Some(SpeakingSource::Selection(text.to_string())),
     );
     set_speaking_state(app, state, tray, SpeechState::Speaking);
+    // The worker is now the active read, so the hotkey must stop treating the
+    // press window as a pending switch.
+    switch_pending.store(false, Ordering::Release);
 
     if beep {
         if let Err(err) = player.enqueue(gen_id, beep_segment(options.volume)) {
