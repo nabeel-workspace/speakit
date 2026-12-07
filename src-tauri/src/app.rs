@@ -187,11 +187,7 @@ impl SpeechRuntime {
         let speaking = self.current_state() == SpeechState::Speaking;
 
         if speaking {
-            let source = self
-                .active_source
-                .lock()
-                .ok()
-                .and_then(|guard| guard.clone());
+            let source = active_source_snapshot(&self.active_source);
             let _ = self.stop_speaking();
 
             match source {
@@ -347,14 +343,10 @@ fn run_selection_capture(
                 notify_user(app, "Voice engine stopped");
             }
         }
-        CaptureAction::StayStopped {
-            text_len: Some(text_len),
-        } => {
-            tracing::info!(text_len, "Same selection; staying stopped");
-        }
-        CaptureAction::StayStopped { text_len: None } => {
-            tracing::info!("No text selected; staying stopped");
-        }
+        CaptureAction::StayStopped { text_len } => match text_len {
+            Some(text_len) => tracing::info!(text_len, "Same selection; staying stopped"),
+            None => tracing::info!("No text selected; staying stopped"),
+        },
         CaptureAction::NoTextSelected => {
             tracing::info!("No text selected");
             show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "No text selected");
@@ -445,9 +437,22 @@ fn set_idle_state(
     active_source: &Arc<Mutex<Option<SpeakingSource>>>,
 ) {
     set_speaking_state(app, state, tray, SpeechState::Idle);
+    set_active_source(active_source, None);
+}
+
+fn set_active_source(
+    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
+    source: Option<SpeakingSource>,
+) {
     if let Ok(mut guard) = active_source.lock() {
-        *guard = None;
+        *guard = source;
     }
+}
+
+fn active_source_snapshot(
+    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
+) -> Option<SpeakingSource> {
+    active_source.lock().ok().and_then(|guard| guard.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -635,9 +640,7 @@ fn preview_voice(
     }
     let _ = player.stop();
     let gen_id = player.begin_session();
-    if let Ok(mut guard) = active_source.lock() {
-        *guard = Some(SpeakingSource::Preview);
-    }
+    set_active_source(active_source, Some(SpeakingSource::Preview));
     set_speaking_state(app, state, tray, SpeechState::Speaking);
 
     let synthesized = if same_voice {
@@ -738,9 +741,10 @@ fn stream_text(
     let mut max_inter_sentence_gap_ms = 0u64;
     let mut failed = false;
 
-    if let Ok(mut guard) = active_source.lock() {
-        *guard = Some(SpeakingSource::Selection(text.to_string()));
-    }
+    set_active_source(
+        active_source,
+        Some(SpeakingSource::Selection(text.to_string())),
+    );
     set_speaking_state(app, state, tray, SpeechState::Speaking);
 
     if beep {
