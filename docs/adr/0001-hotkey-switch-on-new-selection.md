@@ -15,4 +15,5 @@ When SpeakIt is speaking and the user presses the hotkey, the app must decide wh
 - A **Switch** is treated as a normal new **Read** for the beep: opening beep yes, no closing beep for the **Interrupted read**.
 - A **Preview** is not a **Read**; the hotkey only stops it.
 - The behavior is always on and adds no config field.
-- The pre-audio gap (after capture, before the first sound) is unchanged in v1, and an extra press during the switch capture is ignored.
+- The pre-audio gap is not the issue: a press in the short window after a switch capture finishes and before the new read sets `Speaking` (while the worker finishes any in-flight synthesis) is unchanged in v1, and an extra press during the switch capture is ignored.
+- The new read starts after any in-flight sentence synthesis finishes because the speech worker is single-threaded; the audio stop itself is still within 300 ms.

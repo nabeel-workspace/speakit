@@ -83,7 +83,7 @@ Rules:
 3. Unless the active sound is a **Preview**, the app captures the current selection (Flow 1 steps 4-9).
 4. If the captured text has speakable content and differs from the interrupted read's text, the app splits it into sentences, state becomes `Speaking`, and playback starts.
 5. If nothing (or only spaces/symbols) is selected, or the captured text is exactly the same as the interrupted read, the app stays `Idle`. No "No text selected" tooltip is shown.
-6. If the capture fails, the app stays `Idle` and shows the existing tooltip ("Clipboard busy").
+6. If the clipboard is busy, the app stays `Idle` and shows the existing tooltip ("Clipboard busy"). Other capture errors are logged.
 
 Stopping happens before capture, so the 300 ms stop target is kept. Every press while speaking sends Ctrl+C and touches the clipboard.
 
@@ -105,11 +105,12 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 - Given state is `Speaking` and a different selection is captured, when the user presses the hotkey, then the old sound stops within 300 ms and the new selection starts playing.
 - Given state is `Speaking` and nothing (or only spaces/symbols) is selected, when the user presses the hotkey, then sound stops within 300 ms, state is `Idle`, no new read starts, and no "No text selected" tooltip appears.
 - Given state is `Speaking` and the captured text is exactly the same as the interrupted read, when the user presses the hotkey, then sound stops and does not restart.
-- Given state is `Speaking` and the selection capture fails, when the user presses the hotkey, then sound stops and the existing error tooltip ("Clipboard busy") appears.
+- Given state is `Speaking` and the clipboard is busy, when the user presses the hotkey, then sound stops and the existing error tooltip ("Clipboard busy") appears. Other capture errors are logged.
 - Given state is `Speaking` and a voice preview is playing, when the user presses the hotkey, then the preview stops and no selection capture runs.
 - Edge: an extra hotkey press during the switch capture is ignored.
-- Edge: a press during the pre-audio gap (after capture, before the first sound) is unchanged in v1.
+- Edge: a press in the short window after a switch capture finishes and before the new read sets `Speaking` (while the worker finishes any in-flight synthesis) is unchanged in v1.
 - Every press while speaking sends Ctrl+C and touches the clipboard. This is accepted so any app can be read.
+- A switch starts the new read after any in-flight sentence synthesis finishes. The audio stop itself is still within 300 ms.
 - Given a switch with `beep` on, the new read plays the opening beep and the interrupted read does not play a closing beep.
 
 ### F3: Tray icon
