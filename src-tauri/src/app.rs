@@ -37,6 +37,14 @@ pub enum SpeechState {
     Speaking,
 }
 
+/// What is currently producing sound, so the hotkey can tell a selection read
+/// from a preview and compare a new selection with the interrupted read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SpeakingSource {
+    Selection(String),
+    Preview,
+}
+
 enum SpeechCmd {
     SpeakText {
         text: String,
@@ -57,6 +65,7 @@ pub(crate) struct SpeechRuntime {
     tx: Sender<SpeechCmd>,
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
+    active_source: Arc<Mutex<Option<SpeakingSource>>>,
     queue: Arc<Mutex<VecDeque<String>>>,
     tooltip_epoch: Arc<AtomicU64>,
     capture_in_progress: Arc<AtomicBool>,
@@ -79,6 +88,8 @@ impl SpeechRuntime {
         let player_worker = Arc::clone(&player);
         let state = Arc::new(Mutex::new(SpeechState::Idle));
         let state_worker = Arc::clone(&state);
+        let active_source = Arc::new(Mutex::new(None));
+        let active_source_worker = Arc::clone(&active_source);
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let queue_worker = Arc::clone(&queue);
         let tooltip_epoch = Arc::new(AtomicU64::new(0));
@@ -101,6 +112,7 @@ impl SpeechRuntime {
                     live,
                     player_worker,
                     state_worker,
+                    active_source_worker,
                     queue_worker,
                     engine_failed_worker,
                     rx,
@@ -112,6 +124,7 @@ impl SpeechRuntime {
             tx,
             player,
             state,
+            active_source,
             queue,
             tooltip_epoch,
             capture_in_progress,
@@ -164,16 +177,39 @@ impl SpeechRuntime {
             q.clear();
         }
         let stop_ms = self.player.stop();
-        set_speaking_state(&self.app, &self.state, &self.tray, SpeechState::Idle);
+        set_idle_state(&self.app, &self.state, &self.tray, &self.active_source);
         tracing::info!(stop_ms, "Playback stopped and queue cleared");
         stop_ms
     }
 
     fn handle_hotkey_pressed(&self) {
         let hotkey_pressed_at = Instant::now();
+        let speaking = self.current_state() == SpeechState::Speaking;
 
-        if self.current_state() == SpeechState::Speaking {
+        if speaking {
+            let source = self
+                .active_source
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
             let _ = self.stop_speaking();
+
+            match source {
+                Some(SpeakingSource::Preview) => return,
+                Some(SpeakingSource::Selection(interrupted)) => {
+                    if self.engine_failed.load(Ordering::Acquire) {
+                        tracing::error!("Voice engine stopped; ignoring hotkey read request");
+                        notify_user(&self.app, "Voice engine stopped");
+                        return;
+                    }
+                    self.start_capture(hotkey_pressed_at, Some(interrupted));
+                }
+                None => {
+                    tracing::warn!(
+                        "Speaking without a recorded source; treating the hotkey as a stop"
+                    );
+                }
+            }
             return;
         }
 
@@ -183,6 +219,10 @@ impl SpeechRuntime {
             return;
         }
 
+        self.start_capture(hotkey_pressed_at, None);
+    }
+
+    fn start_capture(&self, hotkey_pressed_at: Instant, interrupted: Option<String>) {
         if self
             .capture_in_progress
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -201,7 +241,15 @@ impl SpeechRuntime {
         if let Err(err) = thread::Builder::new()
             .name("speakit-capture".to_string())
             .spawn(move || {
-                run_selection_capture(&app, &tray, &state, &tooltip_epoch, &tx, hotkey_pressed_at);
+                run_selection_capture(
+                    &app,
+                    &tray,
+                    &state,
+                    &tooltip_epoch,
+                    &tx,
+                    hotkey_pressed_at,
+                    interrupted,
+                );
                 capture_flag.store(false, Ordering::Release);
             })
         {
@@ -225,6 +273,46 @@ impl Drop for SpeechRuntime {
     }
 }
 
+/// Result of applying the switch-vs-stop rule to one selection capture.
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureAction {
+    Speak(String),
+    StayStopped { text_len: Option<usize> },
+    NoTextSelected,
+    ClipboardBusy,
+    LogFailure(String),
+}
+
+/// Decide what a hotkey press should do after the selection capture returns.
+///
+/// `interrupted` is the text of the read that was speaking when the hotkey was
+/// pressed, or `None` when the press started from `Idle`.
+fn decide_after_capture(
+    outcome: Result<SelectionOutcome, SelectionError>,
+    interrupted: Option<&str>,
+) -> CaptureAction {
+    match outcome {
+        Ok(SelectionOutcome::Text(text)) => {
+            if interrupted == Some(text.as_str()) {
+                CaptureAction::StayStopped {
+                    text_len: Some(text.chars().count()),
+                }
+            } else {
+                CaptureAction::Speak(text)
+            }
+        }
+        Ok(SelectionOutcome::NoneSelected) => {
+            if interrupted.is_some() {
+                CaptureAction::StayStopped { text_len: None }
+            } else {
+                CaptureAction::NoTextSelected
+            }
+        }
+        Err(SelectionError::ClipboardBusy) => CaptureAction::ClipboardBusy,
+        Err(SelectionError::Other(err)) => CaptureAction::LogFailure(err),
+    }
+}
+
 fn run_selection_capture(
     app: &AppHandle,
     tray: &TrayIcon,
@@ -232,6 +320,7 @@ fn run_selection_capture(
     tooltip_epoch: &Arc<AtomicU64>,
     tx: &Sender<SpeechCmd>,
     hotkey_pressed_at: Instant,
+    interrupted: Option<String>,
 ) {
     let mut reader = match platform::create_selection_reader() {
         Ok(r) => r,
@@ -241,8 +330,9 @@ fn run_selection_capture(
         }
     };
 
-    match reader.read_selection() {
-        Ok(SelectionOutcome::Text(text)) => {
+    let action = decide_after_capture(reader.read_selection(), interrupted.as_deref());
+    match action {
+        CaptureAction::Speak(text) => {
             let capture_ms = hotkey_pressed_at.elapsed().as_millis() as u64;
             tracing::info!(
                 text_len = text.chars().count(),
@@ -257,15 +347,23 @@ fn run_selection_capture(
                 notify_user(app, "Voice engine stopped");
             }
         }
-        Ok(SelectionOutcome::NoneSelected) => {
+        CaptureAction::StayStopped {
+            text_len: Some(text_len),
+        } => {
+            tracing::info!(text_len, "Same selection; staying stopped");
+        }
+        CaptureAction::StayStopped { text_len: None } => {
+            tracing::info!("No text selected; staying stopped");
+        }
+        CaptureAction::NoTextSelected => {
             tracing::info!("No text selected");
             show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "No text selected");
         }
-        Err(SelectionError::ClipboardBusy) => {
+        CaptureAction::ClipboardBusy => {
             tracing::error!("Clipboard busy");
             show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "Clipboard busy");
         }
-        Err(SelectionError::Other(err)) => {
+        CaptureAction::LogFailure(err) => {
             tracing::error!(error = %err, "Selection capture failed");
         }
     }
@@ -339,6 +437,19 @@ fn set_speaking_state(
     set_tray_tooltip(app, tray, tooltip);
 }
 
+/// Mark the app idle and clear the source that the hotkey compares against.
+fn set_idle_state(
+    app: &AppHandle,
+    state: &Arc<Mutex<SpeechState>>,
+    tray: &TrayIcon,
+    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
+) {
+    set_speaking_state(app, state, tray, SpeechState::Idle);
+    if let Ok(mut guard) = active_source.lock() {
+        *guard = None;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_speech_worker(
     app: AppHandle,
@@ -349,6 +460,7 @@ fn run_speech_worker(
     live: Arc<Mutex<LiveSettings>>,
     player: Arc<AudioPlayer>,
     state: Arc<Mutex<SpeechState>>,
+    active_source: Arc<Mutex<Option<SpeakingSource>>>,
     queue: Arc<Mutex<VecDeque<String>>>,
     engine_failed: Arc<AtomicBool>,
     rx: Receiver<SpeechCmd>,
@@ -391,6 +503,7 @@ fn run_speech_worker(
                     &mut supervisor,
                     &player,
                     &state,
+                    &active_source,
                     &queue,
                     &engine_failed,
                     &text,
@@ -406,6 +519,7 @@ fn run_speech_worker(
                     &tray,
                     &player,
                     &state,
+                    &active_source,
                     &queue,
                     &engine_failed,
                     &python_exe,
@@ -424,6 +538,7 @@ fn run_speech_worker(
                     &tray,
                     &player,
                     &state,
+                    &active_source,
                     &queue,
                     &engine_failed,
                     &live,
@@ -450,7 +565,7 @@ fn run_speech_worker(
     }
 
     let _ = player.stop();
-    set_speaking_state(&app, &state, &tray, SpeechState::Idle);
+    set_idle_state(&app, &state, &tray, &active_source);
     supervisor.shutdown();
 }
 
@@ -460,6 +575,7 @@ fn change_voice(
     tray: &TrayIcon,
     player: &AudioPlayer,
     state: &Arc<Mutex<SpeechState>>,
+    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
     queue: &Arc<Mutex<VecDeque<String>>>,
     engine_failed: &Arc<AtomicBool>,
     python_exe: &Path,
@@ -471,7 +587,7 @@ fn change_voice(
         q.clear();
     }
     let _ = player.stop();
-    set_speaking_state(app, state, tray, SpeechState::Idle);
+    set_idle_state(app, state, tray, active_source);
 
     // Start the new model first. If it cannot load, the old engine is still
     // running and the previous voice remains usable.
@@ -495,6 +611,7 @@ fn preview_voice(
     tray: &TrayIcon,
     player: &AudioPlayer,
     state: &Arc<Mutex<SpeechState>>,
+    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
     queue: &Arc<Mutex<VecDeque<String>>>,
     engine_failed: &Arc<AtomicBool>,
     live: &Arc<Mutex<LiveSettings>>,
@@ -518,6 +635,9 @@ fn preview_voice(
     }
     let _ = player.stop();
     let gen_id = player.begin_session();
+    if let Ok(mut guard) = active_source.lock() {
+        *guard = Some(SpeakingSource::Preview);
+    }
     set_speaking_state(app, state, tray, SpeechState::Speaking);
 
     let synthesized = if same_voice {
@@ -536,7 +656,7 @@ fn preview_voice(
                 result
             }
             Err(err) => {
-                set_speaking_state(app, state, tray, SpeechState::Idle);
+                set_idle_state(app, state, tray, active_source);
                 return Err(format!("Could not load {}: {err}", path.display()));
             }
         }
@@ -545,7 +665,7 @@ fn preview_voice(
     let segment = match synthesized {
         Ok(segment) => segment,
         Err(err) => {
-            set_speaking_state(app, state, tray, SpeechState::Idle);
+            set_idle_state(app, state, tray, active_source);
             if same_voice && matches!(err, EngineError::Dead(_)) {
                 engine_failed.store(true, Ordering::Release);
             }
@@ -554,17 +674,17 @@ fn preview_voice(
     };
 
     if player.current_generation() != gen_id {
-        set_speaking_state(app, state, tray, SpeechState::Idle);
+        set_idle_state(app, state, tray, active_source);
         return Ok(());
     }
 
     if let Err(err) = player.enqueue(gen_id, segment) {
-        set_speaking_state(app, state, tray, SpeechState::Idle);
+        set_idle_state(app, state, tray, active_source);
         return Err(format!("Could not play preview: {err}"));
     }
 
     player.wait_until_finished(gen_id);
-    set_speaking_state(app, state, tray, SpeechState::Idle);
+    set_idle_state(app, state, tray, active_source);
     Ok(())
 }
 
@@ -580,6 +700,7 @@ fn stream_text(
     supervisor: &mut EngineSupervisor,
     player: &AudioPlayer,
     state: &Arc<Mutex<SpeechState>>,
+    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
     queue: &Arc<Mutex<VecDeque<String>>>,
     engine_failed: &Arc<AtomicBool>,
     text: &str,
@@ -617,6 +738,9 @@ fn stream_text(
     let mut max_inter_sentence_gap_ms = 0u64;
     let mut failed = false;
 
+    if let Ok(mut guard) = active_source.lock() {
+        *guard = Some(SpeakingSource::Selection(text.to_string()));
+    }
     set_speaking_state(app, state, tray, SpeechState::Speaking);
 
     if beep {
@@ -710,7 +834,7 @@ fn stream_text(
     if let Ok(mut q) = queue.lock() {
         q.clear();
     }
-    set_speaking_state(app, state, tray, SpeechState::Idle);
+    set_idle_state(app, state, tray, active_source);
     tracing::info!(
         sentences_played = sentence_index,
         max_inter_sentence_gap_ms,
@@ -937,4 +1061,83 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(value: &str) -> Result<SelectionOutcome, SelectionError> {
+        Ok(SelectionOutcome::Text(value.to_string()))
+    }
+
+    #[test]
+    fn different_selection_starts_a_new_read() {
+        assert_eq!(
+            decide_after_capture(text("new text"), Some("old text")),
+            CaptureAction::Speak("new text".to_string())
+        );
+    }
+
+    #[test]
+    fn same_selection_stays_stopped() {
+        assert_eq!(
+            decide_after_capture(text("same text"), Some("same text")),
+            CaptureAction::StayStopped {
+                text_len: Some("same text".chars().count())
+            }
+        );
+    }
+
+    #[test]
+    fn same_text_while_idle_reads_normally() {
+        assert_eq!(
+            decide_after_capture(text("same text"), None),
+            CaptureAction::Speak("same text".to_string())
+        );
+    }
+
+    #[test]
+    fn exact_match_is_not_whitespace_normalized() {
+        assert_eq!(
+            decide_after_capture(text("a  b"), Some("a b")),
+            CaptureAction::Speak("a  b".to_string())
+        );
+    }
+
+    #[test]
+    fn no_selection_while_switching_stays_silent() {
+        assert_eq!(
+            decide_after_capture(Ok(SelectionOutcome::NoneSelected), Some("old")),
+            CaptureAction::StayStopped { text_len: None }
+        );
+    }
+
+    #[test]
+    fn no_selection_while_idle_shows_the_tooltip() {
+        assert_eq!(
+            decide_after_capture(Ok(SelectionOutcome::NoneSelected), None),
+            CaptureAction::NoTextSelected
+        );
+    }
+
+    #[test]
+    fn clipboard_busy_shows_the_error_tooltip_for_both_paths() {
+        assert_eq!(
+            decide_after_capture(Err(SelectionError::ClipboardBusy), Some("old")),
+            CaptureAction::ClipboardBusy
+        );
+        assert_eq!(
+            decide_after_capture(Err(SelectionError::ClipboardBusy), None),
+            CaptureAction::ClipboardBusy
+        );
+    }
+
+    #[test]
+    fn other_capture_errors_are_logged() {
+        assert_eq!(
+            decide_after_capture(Err(SelectionError::Other("boom".to_string())), None),
+            CaptureAction::LogFailure("boom".to_string())
+        );
+    }
 }
