@@ -27,6 +27,7 @@ pub fn collect_voices(dirs: &[PathBuf], current: &Path) -> Vec<VoiceInfo> {
     }
 
     let mut seen = HashSet::new();
+    let mut seen_names = HashSet::new();
     let mut voices = Vec::new();
 
     for dir in candidates {
@@ -42,6 +43,17 @@ pub fn collect_voices(dirs: &[PathBuf], current: &Path) -> Vec<VoiceInfo> {
 
             let key = path.to_string_lossy().to_ascii_lowercase();
             if !seen.insert(key) {
+                continue;
+            }
+
+            // The same voice file can live in more than one scanned folder
+            // (for example after it is copied between AppData locations).
+            // Show it once, keyed by its file name.
+            let file_name_key = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !file_name_key.is_empty() && !seen_names.insert(file_name_key) {
                 continue;
             }
 
@@ -98,22 +110,54 @@ fn describe_voice(path: &Path) -> VoiceInfo {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let sidecar_quality = fs::read_to_string(sidecar_path(path))
+    let sidecar = fs::read_to_string(sidecar_path(path))
         .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|value| {
-            value
-                .get("audio")
-                .and_then(|audio| audio.get("quality"))
-                .and_then(|quality| quality.as_str())
-                .map(str::to_string)
-        });
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+
+    let sidecar_quality = sidecar.as_ref().and_then(|value| {
+        value
+            .get("audio")
+            .and_then(|audio| audio.get("quality"))
+            .and_then(|quality| quality.as_str())
+            .map(str::to_string)
+    });
+
+    let sidecar_language_code = sidecar.as_ref().and_then(|value| {
+        value
+            .get("language")
+            .and_then(|language| language.get("code"))
+            .and_then(|code| code.as_str())
+            .map(str::to_string)
+    });
 
     let parts: Vec<&str> = stem.split('-').collect();
-    if parts.len() >= 3 && is_language_code(parts[0]) {
-        let language = language_label(parts[0]);
-        let quality = sidecar_quality.unwrap_or_else(|| parts[2].to_string());
-        let name = format!("{} ({language}, {quality})", title_case(parts[1]));
+    let filename_language_code = parts.first().copied().filter(|part| is_language_code(part));
+    let language_code = filename_language_code.map(str::to_string).or_else(|| {
+        sidecar_language_code
+            .as_deref()
+            .filter(|code| is_language_code(code))
+            .map(str::to_string)
+    });
+
+    if let Some(language_code) = language_code {
+        let name_token = if filename_language_code.is_some() {
+            parts.get(1).copied().unwrap_or(stem.as_str())
+        } else {
+            parts.first().copied().unwrap_or(stem.as_str())
+        };
+        let language = language_label(&language_code);
+        let quality = sidecar_quality.clone().unwrap_or_else(|| {
+            if filename_language_code.is_some() {
+                parts.get(2).copied().unwrap_or("").to_string()
+            } else {
+                String::new()
+            }
+        });
+        let name = if quality.is_empty() {
+            format!("{} ({language})", title_case(name_token))
+        } else {
+            format!("{} ({language}, {quality})", title_case(name_token))
+        };
         VoiceInfo {
             path: path.display().to_string(),
             file_name,
