@@ -20,6 +20,7 @@
     voicesDir: $("voices-dir"),
     catalogList: $("catalog-list"),
     voicesEmpty: $("voices-empty"),
+    voicesPanel: $("voices-panel"),
     voiceSummary: $("voice-summary"),
     previewVoiceBtn: $("preview-voice"),
     refreshVoicesBtn: $("refresh-voices"),
@@ -87,6 +88,8 @@
   let catalog = [];
   let downloads = new Map();
   let downloadBusy = false;
+  const cancelRequested = new Set();
+  let didInitialFocus = false;
 
   const formatSpeed = (value) => `${Number(value).toFixed(2)}×`;
   const formatVolume = (value) => `${Math.round(Number(value) * 100)}%`;
@@ -327,19 +330,27 @@
   async function downloadVoice(id) {
     if (!invoke || downloadBusy) return;
     downloadBusy = true;
+    cancelRequested.delete(id);
     downloads.set(id, { state: "downloading", downloaded: 0, total: 0 });
     renderCatalog();
     setStatus(`Downloading ${catalogName(id)}…`);
 
     try {
       const outcome = await invoke("download_voice", { id });
+      cancelRequested.delete(id);
       downloads.set(id, { state: "installed" });
       downloadBusy = false;
       await useVoice(outcome.modelPath);
       setStatus(`Downloaded ${catalogName(id)}. Reads use it now.`, "ok");
     } catch (err) {
-      downloads.set(id, { state: "failed", message: errorText(err) });
-      setStatus(errorText(err), "error");
+      if (cancelRequested.has(id)) {
+        cancelRequested.delete(id);
+        downloads.set(id, { state: "idle" });
+        setStatus("Download cancelled. No files were kept.", "");
+      } else {
+        downloads.set(id, { state: "failed", message: errorText(err) });
+        setStatus(errorText(err), "error");
+      }
     } finally {
       downloadBusy = false;
       renderCatalog();
@@ -348,11 +359,13 @@
 
   async function cancelDownload(id) {
     if (!invoke) return;
+    cancelRequested.add(id);
     try {
       await invoke("cancel_download", { id });
       downloads.set(id, { state: "idle" });
       setStatus("Download cancelled. No files were kept.", "");
     } catch (err) {
+      cancelRequested.delete(id);
       setStatus(errorText(err), "error");
     }
     renderCatalog();
@@ -376,7 +389,17 @@
       return;
     }
     try {
-      renderView(await invoke("get_settings"));
+      const view = await invoke("get_settings");
+      renderView(view);
+      if (!didInitialFocus) {
+        didInitialFocus = true;
+        const installed = Array.isArray(view.voices) ? view.voices : [];
+        const currentUsable =
+          view.voiceModelPath && installed.some((voice) => voice.path === view.voiceModelPath);
+        if (!currentUsable) {
+          els.voicesPanel?.scrollIntoView({ block: "start" });
+        }
+      }
     } catch (err) {
       setStatus(errorText(err), "error");
     }

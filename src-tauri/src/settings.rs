@@ -325,8 +325,16 @@ pub fn select_voice(
     updated.voice_model_path = voice_path.to_string_lossy().into_owned();
 
     if let Err(err) = config::save_to_path(&state.config_path, &updated) {
-        if !unchanged && !engine_started {
-            if let Ok(Some(rx)) = request_voice_change(runtime.inner(), PathBuf::from(&old_voice)) {
+        if !unchanged {
+            if engine_started {
+                // The previous state was "no engine". Stopping the one we just
+                // started restores it.
+                if let Ok(mut guard) = runtime.lock() {
+                    drop(guard.take());
+                }
+            } else if let Ok(Some(rx)) =
+                request_voice_change(runtime.inner(), PathBuf::from(&old_voice))
+            {
                 if let Err(revert) = wait_for_voice_result(rx, "Restore previous voice") {
                     tracing::error!(error = %revert, "Failed to restore the previous voice");
                 }
@@ -375,6 +383,7 @@ pub fn save_settings(
     }
 
     let mut voice_switched = false;
+    let mut engine_started = false;
     if voice_changed {
         match request_voice_change(runtime.inner(), PathBuf::from(&validated.voice_model_path)) {
             Ok(Some(rx)) => match wait_for_voice_result(rx, "Voice switch") {
@@ -387,7 +396,19 @@ pub fn save_settings(
                 }
             },
             Ok(None) => {
-                tracing::warn!("Voice engine is not running; the new voice applies after restart");
+                // No engine is running yet (common after a first-run download).
+                // Start it now so the chosen voice applies without a restart.
+                if let Err(err) = crate::app::start_speech_runtime(
+                    &app,
+                    state.inner(),
+                    PathBuf::from(&validated.voice_model_path),
+                ) {
+                    if hotkey_changed {
+                        let _ = app.global_shortcut().unregister(new_shortcut);
+                    }
+                    return Err(err);
+                }
+                engine_started = true;
             }
             Err(err) => {
                 if hotkey_changed {
@@ -417,6 +438,12 @@ pub fn save_settings(
                 if let Err(revert_err) = wait_for_voice_result(rx, "Restore previous voice") {
                     tracing::error!(error = %revert_err, "Failed to restore the previous voice");
                 }
+            }
+        }
+        if engine_started {
+            // Restore the previous "no engine" state.
+            if let Ok(mut guard) = runtime.lock() {
+                drop(guard.take());
             }
         }
         return Err(format!("Could not save settings: {err}"));

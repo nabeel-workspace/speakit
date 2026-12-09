@@ -515,14 +515,16 @@ fn play_sample(id: &str, url: &str) -> Result<(), String> {
     let mut response = fetch(&client, url).map_err(|err| err.to_string())?;
 
     let temp_path = std::env::temp_dir().join(format!("speakit-sample-{id}.mp3"));
-    {
-        let mut file = File::create(&temp_path)
-            .map_err(|err| format!("Could not write the sample file: {err}"))?;
-        std::io::copy(&mut response, &mut file)
-            .map_err(|err| format!("Could not save the sample: {err}"))?;
-    }
+    // Decode inside a closure so the temp file is removed on every exit path,
+    // including a write or decode error.
+    let segment = (|| -> Result<AudioSegment, String> {
+        {
+            let mut file = File::create(&temp_path)
+                .map_err(|err| format!("Could not write the sample file: {err}"))?;
+            std::io::copy(&mut response, &mut file)
+                .map_err(|err| format!("Could not save the sample: {err}"))?;
+        }
 
-    let segment = {
         let file =
             File::open(&temp_path).map_err(|err| format!("Could not open the sample: {err}"))?;
         let decoder = rodio::Decoder::try_from(file)
@@ -530,13 +532,14 @@ fn play_sample(id: &str, url: &str) -> Result<(), String> {
         let sample_rate = decoder.sample_rate().get();
         let channels = decoder.channels().get();
         let samples: Vec<f32> = decoder.collect();
-        AudioSegment {
+        Ok(AudioSegment {
             sample_rate,
             channels,
             samples,
-        }
-    };
+        })
+    })();
     let _ = fs::remove_file(&temp_path);
+    let segment = segment?;
 
     if segment.samples.is_empty() {
         return Err("The sample had no audio.".to_string());

@@ -25,5 +25,17 @@ Ending the active **Read** without starting another one.
 _Avoid_: Cancel, halt, pause
 
 **Preview**:
-A short fixed sample spoken from Settings to audition the selected voice. A **Preview** is not a **Read** of a **Selection**.
-_Avoid_: Test, sample, audition
+A short sample spoken from Settings to audition the selected voice. A **Preview** is not a **Read** of a **Selection**.
+_Avoid_: Test, audition
+
+**Sample**:
+The recorded audio clip a catalog voice publishes, played from the **Catalog** to audition that voice. A **Sample** is not synthesized by SpeakIt and is not a **Read**.
+_Avoid_: Demo, clip
+
+**Catalog**:
+The list of installable voices shipped inside the app (`voices-catalog.json`). A **Catalog** entry pins the model, its sidecar, and their SHA-256 values. Adding a voice is an edit to that file, not a code change.
+_Avoid_: Store, marketplace, remote catalog
+
+**Install**:
+Downloading a **Catalog** voice, verifying both files, and moving them into `%APPDATA%\SpeakIt\voices`. **Install** is the only action that downloads a model.
+_Avoid_: Sync, pull, fetch

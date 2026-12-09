@@ -13,7 +13,7 @@ Docs: docs/GOAL.md, docs/SPEC.md, docs/PHASES.md, docs/ASSUMPTIONS.md. Read them
 - Work on ONE phase at a time. Do not touch files outside the current phase.
 - Plan first: write a short plan and list your assumptions BEFORE writing code.
 - Ask before adding any dependency not listed in SPEC 2.2.
-- Never add network calls, HTTP client crates, telemetry, or fallback voices.
+- Reads stay offline. The only network use is the voice catalog: `reqwest` + `sha2`, confined to `src-tauri/src/download.rs`, for sample previews and model downloads (ADR 0003/0004). Never add telemetry, an auto-updater, a fallback voice, or any other HTTP client or network call.
 - Never log the selected text. Log only its length.
 - No unwrap()/expect() outside tests.
 - Windows-specific code only in src-tauri/src/platform/windows.rs.

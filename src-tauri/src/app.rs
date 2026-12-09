@@ -1224,6 +1224,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         }
         tauri::RunEvent::Exit => {
+            // Stop a running download and remove its partial files. A crash can
+            // still leave one behind; `purge_partials` runs again at startup.
+            if let Some(manager) = app_handle.try_state::<Arc<download::DownloadManager>>() {
+                manager.cancel(None);
+            }
+            if let Some(settings) = app_handle.try_state::<AppSettings>() {
+                let removed = download::purge_partials(&settings.voices_dir);
+                if removed > 0 {
+                    tracing::info!(removed, "Removed partial downloads on exit");
+                }
+            }
             if let Some(state) = app_handle.try_state::<Mutex<Option<SpeechRuntime>>>() {
                 if let Ok(mut guard) = state.lock() {
                     if let Some(mut runtime) = guard.take() {

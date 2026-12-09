@@ -30,7 +30,7 @@ Downloads go through `resolve/main/...`, which answers 302 to a signed CDN URL. 
 
 ## Consequences
 
-- Download state machine: `idle -> downloading -> verifying -> installed | failed | cancelled`. One download at a time; a second request is refused and the running id is returned; Cancel or app exit deletes the `.part` file; a failure logs sizes only and shows Retry.
+- Download state machine: `idle -> downloading -> verifying -> installed | failed | cancelled`. One download at a time; a second request is refused and the running id is returned; Cancel or app exit stops the download and deletes its `.part` files; a crash can leave one, which the next startup purges. A failure logs sizes only and shows Retry.
 - Both files must verify before either is visible: write `<name>.onnx.part` and `<name>.onnx.json.part`, verify, then rename. A hash mismatch deletes both parts and reports the failure. A `.part` file is never listed by voice discovery and is deleted at startup if left behind.
 - Hiding the settings window does **not** cancel a download; only Cancel or app exit does. Reopening the window shows current progress.
 - Progress is a Tauri event with `downloaded` and `total` bytes, throttled to about ten events per second. The HTTP client is `reqwest::blocking`, run on `spawn_blocking`, so the settings window stays responsive.
