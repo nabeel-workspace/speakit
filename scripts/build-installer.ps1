@@ -49,6 +49,12 @@ if ([string]::IsNullOrWhiteSpace($version)) {
 if (-not $SkipBuild) {
     Push-Location $repoRoot
     try {
+        # SpeakIt is English-only; drop the Hebrew and Arabic models and the
+        # training code so the installer stays under the size gate.
+        Write-Host 'Pruning optional Piper language data...'
+        # A thrown error inside the child script stops this script too.
+        & (Join-Path $PSScriptRoot 'prune-piper-site.ps1')
+
         Write-Host 'Building SpeakIt installer...'
         & npx --yes '@tauri-apps/cli@2' build
         if ($LASTEXITCODE -ne 0) {
