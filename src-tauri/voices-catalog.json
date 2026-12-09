@@ -1,0 +1,33 @@
+{
+  "voices": [
+    {
+      "id": "en_US-amy-medium",
+      "name": "Amy",
+      "language": "US English",
+      "quality": "medium",
+      "speaker": 0,
+      "size_bytes": 63221984,
+      "model_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx",
+      "model_sha256": "cf9ccdec59f05adee47173f6fb4d89e8b0c5f30c178748d2572fe4efd1d2724c",
+      "sidecar_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json",
+      "sidecar_sha256": "27490c2197e3e7b566b051fc0b1dae21200e72b44c209731419effdbbe0789e5",
+      "sample_url": "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/samples/speaker_0.mp3",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "homepage": "https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/amy/medium"
+    },
+    {
+      "id": "fortune-en-multi",
+      "name": "Fortune",
+      "language": "US English",
+      "quality": "medium",
+      "speaker": 0,
+      "size_bytes": 77066341,
+      "model_url": "https://huggingface.co/fox3000foxy/piper-checkpoints-fortune-en-multi/resolve/main/fortune-en-multi.onnx",
+      "model_sha256": "951476855732b4e3102025779a6359eff0a57e0dcf9de07c50ded5d456e7a079",
+      "sidecar_url": "https://huggingface.co/fox3000foxy/piper-checkpoints-fortune-en-multi/resolve/main/fortune-en-multi.onnx.json",
+      "sidecar_sha256": "0c1b34a34065c2eaf1893ac009de25300d126b19db6a7c5ae72bb16513713523",
+      "homepage": "https://huggingface.co/fox3000foxy/piper-checkpoints-fortune-en-multi"
+    }
+  ]
+}

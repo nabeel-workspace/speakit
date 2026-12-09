@@ -30,6 +30,7 @@
       "voices/fortune-en-multi.onnx.json",
       "voices/en_US-mei-high.onnx",
       "voices/en_US-mei-high.onnx.json",
+      "voices-catalog.json",
       "piper-site/"
     ],
     "windows": {

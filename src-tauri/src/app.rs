@@ -1,3 +1,4 @@
+use crate::catalog;
 use crate::config::{self, Config};
 use crate::platform::{self, SelectionError, SelectionOutcome};
 use crate::sentences::{self, has_speakable_content};
@@ -896,6 +897,25 @@ fn stream_text(
     );
 }
 
+/// Find the shipped catalog: app resources first, then the source tree, then
+/// the app data folder (for a hand-placed copy).
+fn resolve_catalog_path(resource_dir: Option<&PathBuf>, app_dir: &Path) -> PathBuf {
+    if let Some(dir) = resource_dir {
+        let candidate =
+            crate::speech::piper::strip_windows_verbatim(dir.join(catalog::CATALOG_FILE_NAME));
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(catalog::CATALOG_FILE_NAME);
+    if manifest.is_file() {
+        return manifest;
+    }
+
+    app_dir.join(catalog::CATALOG_FILE_NAME)
+}
+
 fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
     if let Ok(resource_dir) = app.path().resource_dir() {
         let bundled = crate::speech::piper::strip_windows_verbatim(
@@ -1016,6 +1036,42 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 voice_dirs.push(crate::speech::piper::strip_windows_verbatim(
                     dir.join("voices"),
                 ));
+            }
+
+            let catalog_path = resolve_catalog_path(resource_dir.as_ref(), &app_dir);
+            match catalog::VoiceCatalog::load(&catalog_path) {
+                Ok((voice_catalog, warnings)) => {
+                    for warning in &warnings {
+                        tracing::warn!(
+                            catalog = %catalog_path.display(),
+                            reason = %warning,
+                            "Skipped an invalid voice catalog entry"
+                        );
+                    }
+                    tracing::info!(
+                        catalog = %catalog_path.display(),
+                        entries = voice_catalog.entries().len(),
+                        "Loaded voice catalog"
+                    );
+                    for entry in voice_catalog.entries() {
+                        tracing::info!(
+                            id = %entry.id,
+                            name = %entry.name,
+                            language = %entry.language,
+                            quality = %entry.quality,
+                            speaker = entry.speaker,
+                            bytes = entry.size_bytes,
+                            "Voice available to install"
+                        );
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        catalog = %catalog_path.display(),
+                        error = %err,
+                        "Voice catalog could not be loaded"
+                    );
+                }
             }
 
             app.manage(AppSettings {

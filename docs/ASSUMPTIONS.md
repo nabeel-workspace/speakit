@@ -222,3 +222,12 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Rust client:** `reqwest` 0.13.5 uses the `rustls` feature (not `rustls-tls`, which was 0.12.x). `tauri-plugin-http` 2.10.0 is for frontend fetch only and is not needed. `sha2` version is pinned at implementation time.
 - **Bonuses not in the catalog:** resume is technically possible (`206`), but v1 restarts a failed download to avoid signed-URL expiry handling.
 
+### Voice catalog file and sidecar hashes (checked 2026-12-10)
+
+- **Catalog shape:** `src-tauri/voices-catalog.json` is `{"voices": [...]}`. Adding a voice is one object in that array. Optional fields are `sample_url`, `license` and `license_url`; all other fields are required. Invalid entries are skipped with a log line, so one typo cannot hide the rest.
+- **Sidecar SHA-256 (model bytes verified earlier):** `en_US-amy-medium.onnx.json` is 6,289 B with SHA-256 `27490c2197e3e7b566b051fc0b1dae21200e72b44c209731419effdbbe0789e5`; `fortune-en-multi.onnx.json` is 5,438 B with SHA-256 `0c1b34a34065c2eaf1893ac009de25300d126b19db6a7c5ae72bb16513713523`. Both downloaded from the pinned URLs and diffed byte-for-byte against `src-tauri/voices/`.
+- **Sidecars are not stored in LFS in the Fortune repo:** its sidecar answers with a 40-hex git blob id in `X-Linked-ETag` (`b6bac623â€¦`), not a SHA-256. The true SHA-256 must be computed from the file body, which is what the catalog pins. Only the model responses carry the LFS SHA-256.
+- **Fortune has no sample and no model card:** `samples/speaker_0.mp3` and `MODEL_CARD` both answer 404 in `fox3000foxy/piper-checkpoints-fortune-en-multi`; its tree holds only `.gitattributes`, the `.ckpt`, the `.onnx` and the `.onnx.json`. Samples exist only in the canonical `rhasspy/piper-voices` layout. So `sample_url` and licence are optional in the catalog, and the UI shows Preview as unavailable and the licence as not stated with a link to `homepage`.
+- **Amy licence:** its `MODEL_CARD` says "License: See URL" and points to `github.com/MycroftAI/mimic3-voices` (CC BY 4.0), so the catalog pins `license: "CC BY 4.0"` with the Creative Commons deed as `license_url` and the HF voice folder as `homepage`.
+- **Hash comparison:** the catalog accepts upper- or lower-case hex and the download check compares case-insensitively.
+
