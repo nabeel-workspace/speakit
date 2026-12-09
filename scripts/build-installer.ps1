@@ -19,7 +19,8 @@
 
     The installer is also copied to installers/ under its versioned name so an
     older build can be reinstalled to roll back. An existing archive is never
-    overwritten with different contents.
+    overwritten with different contents. A build larger than 40 MiB is rejected
+    before it is archived (see ADR 0003).
 
 .PARAMETER SkipBuild
     Only relabel an installer that was already built. Does not run Tauri.
@@ -72,6 +73,15 @@ $installer = Get-ChildItem -LiteralPath $bundleDir -Filter "*_${version}_x64-set
 
 if (-not $installer) {
     throw "No installer for version $version found in '$bundleDir'. Run without -SkipBuild first."
+}
+
+# Release gate (ADR 0003): reject a build that has grown past the size limit
+# before it is archived, so a bundled model cannot slip back in unnoticed.
+$maxInstallerBytes = 40 * 1MB
+if ($installer.Length -gt $maxInstallerBytes) {
+    $size = '{0:N0}' -f $installer.Length
+    $limit = '{0:N0}' -f $maxInstallerBytes
+    throw "Installer is $size bytes, above the $limit-byte (40 MiB) size gate. Remove bundled payload, or change the gate in ADR 0003 first."
 }
 
 Write-Host "Setting Medium integrity on $($installer.FullName)"
