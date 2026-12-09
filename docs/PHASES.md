@@ -98,3 +98,26 @@ Rules for every phase: plan first and list assumptions before code. Run `cargo f
 - **Done when:** a feature release gets a new version in both files; the installer filename and archive use that version; re-running the same version cannot overwrite the archived installer; an older installer can be run to downgrade; Settings shows the running version; fmt, clippy, test and build pass.
 - **Report back:** versioning rules, archive path, rollback steps, and the released version.
 - **Commit:** `chore: version every release and archive installers`
+
+## Phase 12: On-demand voice catalog and download
+- **Goal:** a small installer that downloads the voice the user picks, then reads fully offline. See ADR 0003 and ADR 0004.
+- **Tasks:**
+  1. Rewrite the rules in `GOAL.md` (2.2), `SPEC.md` (2.2 HTTP ban, 2.8 non-goals, 2.9 voices never downloaded) and record the decisions in `ASSUMPTIONS.md`.
+  2. Remove all three `.onnx` models and their sidecars from `bundle.resources`; keep `piper-site/`.
+  3. Add `reqwest` 0.13.5 (`rustls`) and `sha2`, both Rust-side only.
+  4. Add `src-tauri/voices-catalog.json` with Amy and Fortune, pinned SHA-256 for model and sidecar, sample URL, licence and homepage.
+  5. Add catalog loading and validation with unit tests; skip and log invalid entries.
+  6. Add the download module: `.part` files, streaming SHA-256, verify both files, atomic rename, cancel, retry, startup cleanup, one download at a time, throttled progress event.
+  7. Add the Voices section to `dist/`: catalog list, sample preview, download/cancel/retry, progress, licence link, and the "no voice installed" state. Auto-open when the configured voice is missing.
+  8. Select the installed voice in `config.json` and start the engine without a restart.
+  9. Keep the `%APPDATA%\SpeakIt\voices` drop-in scan working, so `en_US-mei-high` still loads.
+- **Files likely touched:** `docs/`, `src-tauri/voices-catalog.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/src/voices.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/app.rs`, `src-tauri/src/config.rs`, `src-tauri/src/download.rs` (new), `dist/`.
+- **Done when:**
+  - A fresh install with no voice opens the catalog and the hotkey says "No voice installed — open Settings"; nothing is downloaded automatically.
+  - A sample previews without installing the model.
+  - A download verifies both SHA-256 values, appears once, and becomes the configured voice; a cancelled or failed download leaves no usable partial file.
+  - With the network blocked after install, a read works; `cargo tree` shows one HTTP stack only.
+  - The installer is ≤ 40 MB.
+  - fmt, clippy, test and build pass.
+- **Report back:** installer size, per-voice download sizes, the download states, the test list, and the offline check.
+- **Commit:** `feat: on-demand voice catalog and download (#15)`

@@ -209,3 +209,16 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
   | `fortune-en-multi` | 305 ms | 214 ms | 208 ms |
 
   All are under the 1500 ms target. Reproduce with `cargo test --manifest-path src-tauri/Cargo.toml measure_bundled_voice_latency -- --ignored --nocapture`.
+
+### On-demand voice catalog (ADR 0003, ADR 0004, issue #15, checked 2026-12-09)
+
+- **Voice hosting:** `rhasspy/piper-voices` is canonical. Its root `voices.json` (190 entries) has `language`, `quality`, `num_speakers`, `speaker_id_map` and `files{size_bytes, md5_digest}`. It has **no** SHA-256 field, no per-voice licence field, and no sample entries.
+- **Download URLs:** `https://huggingface.co/rhasspy/piper-voices/resolve/main/<family>/<locale>/<name>/<quality>/<file>`. Anonymous access works; the response is 302 to a signed CDN URL. `Accept-Ranges: bytes` is supported.
+- **Integrity:** the true SHA-256 is `X-Linked-ETag` on the pre-redirect response, or `lfs.oid` in the tree API. The CDN `ETag` after the redirect is a xet hash and is **not** the SHA-256.
+- **Samples:** every voice directory ships `<voice dir>/samples/speaker_<n>.mp3` (one per speaker). `en_US-amy-medium` sample 0 is 104,584 bytes, `audio/mpeg`.
+- **Verified entries:** `en_US-amy-medium` is 63,221,984 bytes with SHA-256 `cf9ccdec59f05adee47173f6fb4d89e8b0c5f30c178748d2572fe4efd1d2724c`; `fortune-en-multi` is 77,066,341 bytes with SHA-256 `951476855732b4e3102025779a6359eff0a57e0dcf9de07c50ded5d456e7a079` in the third-party repo `fox3000foxy/piper-checkpoints-fortune-en-multi`. Both match the local files byte-for-byte.
+- **No public source:** `en_US-mei-high` is absent from the Piper index, the HF model search and all aliases. It stays a local drop-in voice and is not in the catalog.
+- **Licences:** Piper's `docs/LICENSING.md` grants no licence over voice models; each voice's `MODEL_CARD` does. `en_US-amy-medium` is CC BY 4.0, so attribution is required. The catalog stores `license` and `license_url` and the UI shows them.
+- **Rust client:** `reqwest` 0.13.5 uses the `rustls` feature (not `rustls-tls`, which was 0.12.x). `tauri-plugin-http` 2.10.0 is for frontend fetch only and is not needed. `sha2` version is pinned at implementation time.
+- **Bonuses not in the catalog:** resume is technically possible (`206`), but v1 restarts a failed download to avoid signed-URL expiry handling.
+
