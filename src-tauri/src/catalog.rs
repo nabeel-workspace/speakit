@@ -6,9 +6,10 @@
 //! belongs to its model. Invalid entries are skipped and reported, so one bad
 //! edit never hides the rest of the list. Nothing here touches the network.
 
+use crate::voices;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// File name of the shipped catalog inside the app resources.
 pub const CATALOG_FILE_NAME: &str = "voices-catalog.json";
@@ -37,7 +38,51 @@ pub struct CatalogEntry {
     pub homepage: String,
 }
 
+/// One catalog entry as the settings window sees it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogVoice {
+    pub id: String,
+    pub name: String,
+    pub language: String,
+    pub quality: String,
+    pub size_bytes: u64,
+    pub sample_url: Option<String>,
+    pub license: Option<String>,
+    pub license_url: Option<String>,
+    pub homepage: String,
+    /// True when the model and its sidecar are both in the voices folder.
+    pub installed: bool,
+    /// Model path when installed.
+    pub installed_path: Option<String>,
+}
+
 impl CatalogEntry {
+    /// Where the model is installed inside `dir`.
+    pub fn model_path_in(&self, dir: &Path) -> Option<PathBuf> {
+        self.model_file_name().map(|name| dir.join(name))
+    }
+
+    /// Build the view shown in the settings window.
+    pub fn view(&self, voices_dir: &Path) -> CatalogVoice {
+        let installed_path = self
+            .model_path_in(voices_dir)
+            .filter(|model| model.is_file() && voices::sidecar_path(model).is_file());
+        CatalogVoice {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            language: self.language.clone(),
+            quality: self.quality.clone(),
+            size_bytes: self.size_bytes,
+            sample_url: self.sample_url.clone(),
+            license: self.license.clone(),
+            license_url: self.license_url.clone(),
+            homepage: self.homepage.clone(),
+            installed: installed_path.is_some(),
+            installed_path: installed_path.map(|path| path.display().to_string()),
+        }
+    }
+
     /// File name of the model, taken from the end of `model_url`.
     pub fn model_file_name(&self) -> Option<String> {
         file_name_from_url(&self.model_url)
@@ -59,6 +104,21 @@ impl VoiceCatalog {
     /// Entries that passed validation, in file order.
     pub fn entries(&self) -> &[CatalogEntry] {
         &self.entries
+    }
+
+    /// Find one entry by id, ignoring case.
+    pub fn find(&self, id: &str) -> Option<&CatalogEntry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Build the list shown in the settings window.
+    pub fn views(&self, voices_dir: &Path) -> Vec<CatalogVoice> {
+        self.entries
+            .iter()
+            .map(|entry| entry.view(voices_dir))
+            .collect()
     }
 
     /// Parse and validate catalog JSON.
@@ -427,6 +487,32 @@ mod tests {
     fn rejects_broken_json_and_a_missing_voices_array() {
         assert!(VoiceCatalog::parse("{not json").is_err());
         assert!(VoiceCatalog::parse(r#"{"list":[]}"#).is_err());
+    }
+
+    #[test]
+    fn views_report_installed_voices() {
+        let dir =
+            std::env::temp_dir().join(format!("speakit-catalog-views-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        std::fs::write(dir.join("en_US-amy-medium.onnx"), b"model").expect("write model");
+
+        let entry = entry();
+        assert!(
+            !entry.view(&dir).installed,
+            "a model without sidecar is not installed"
+        );
+
+        std::fs::write(dir.join("en_US-amy-medium.onnx.json"), b"{}").expect("write sidecar");
+        let view = entry.view(&dir);
+        assert!(view.installed);
+        assert!(view
+            .installed_path
+            .as_deref()
+            .is_some_and(|path| path.ends_with("en_US-amy-medium.onnx")));
+        assert_eq!(view.size_bytes, 63_221_984);
+        assert_eq!(view.sample_url.as_deref(), Some(SAMPLE_URL));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

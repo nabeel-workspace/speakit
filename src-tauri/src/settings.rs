@@ -1,5 +1,7 @@
 use crate::app::{register_global_hotkey, SpeechRuntime};
+use crate::catalog::{CatalogVoice, VoiceCatalog};
 use crate::config::{self, Config};
+use crate::platform;
 use crate::speech::LiveSettings;
 use crate::voices::{self, VoiceInfo};
 use serde::{Deserialize, Serialize};
@@ -21,6 +23,9 @@ pub struct AppSettings {
     pub live: Arc<Mutex<LiveSettings>>,
     pub voice_dirs: Vec<PathBuf>,
     pub voices_dir: PathBuf,
+    pub catalog: VoiceCatalog,
+    pub python_exe: PathBuf,
+    pub python_path: Option<PathBuf>,
 }
 
 /// Values shown in the settings window.
@@ -35,6 +40,7 @@ pub struct SettingsView {
     pub beep: bool,
     pub voice_model_path: String,
     pub voices: Vec<VoiceInfo>,
+    pub catalog: Vec<CatalogVoice>,
     pub voices_dir: String,
     pub config_path: String,
 }
@@ -44,6 +50,7 @@ impl SettingsView {
         config: &Config,
         config_path: &Path,
         voices: Vec<VoiceInfo>,
+        catalog: Vec<CatalogVoice>,
         voices_dir: &Path,
     ) -> Self {
         Self {
@@ -55,6 +62,7 @@ impl SettingsView {
             beep: config.beep,
             voice_model_path: config.voice_model_path.clone(),
             voices,
+            catalog,
             voices_dir: voices_dir.display().to_string(),
             config_path: config_path.display().to_string(),
         }
@@ -183,7 +191,7 @@ pub fn open_window(app: &AppHandle) -> Result<(), String> {
         WebviewUrl::App("index.html".into()),
     )
     .title("SpeakIt Settings")
-    .inner_size(540.0, 680.0)
+    .inner_size(560.0, 780.0)
     .resizable(false)
     .center()
     .build()
@@ -210,7 +218,14 @@ pub fn open_window(app: &AppHandle) -> Result<(), String> {
 
 fn collect_view(state: &AppSettings, config: &Config) -> SettingsView {
     let voices = voices::collect_voices(&state.voice_dirs, Path::new(&config.voice_model_path));
-    SettingsView::from_config(config, &state.config_path, voices, &state.voices_dir)
+    let catalog = state.catalog.views(&state.voices_dir);
+    SettingsView::from_config(
+        config,
+        &state.config_path,
+        voices,
+        catalog,
+        &state.voices_dir,
+    )
 }
 
 /// Return the current settings to the window.
@@ -248,6 +263,81 @@ pub async fn preview_voice(
     tauri::async_runtime::spawn_blocking(move || wait_for_voice_result(rx, "Preview"))
         .await
         .map_err(|err| format!("Preview task failed: {err}"))?
+}
+
+/// Open a catalog licence or source link in the default browser.
+///
+/// Only URLs that appear in the shipped catalog are allowed, so the window
+/// cannot ask the app to open an arbitrary address.
+#[tauri::command]
+pub fn open_link(state: State<'_, AppSettings>, url: String) -> Result<(), String> {
+    let allowed =
+        state.catalog.entries().iter().any(|entry| {
+            entry.homepage == url || entry.license_url.as_deref() == Some(url.as_str())
+        });
+    if !allowed {
+        return Err("That link is not part of the voice catalog.".to_string());
+    }
+    platform::open_url(&url)
+}
+
+/// Make an installed voice the saved voice, without a restart.
+///
+/// Used after a catalog download and by the picker. The engine is started
+/// first (or switched), and `config.json` is written only afterwards; if the
+/// write fails the previous voice is put back.
+#[tauri::command]
+pub fn select_voice(
+    app: AppHandle,
+    state: State<'_, AppSettings>,
+    runtime: State<'_, Mutex<Option<SpeechRuntime>>>,
+    path: String,
+) -> Result<SettingsView, String> {
+    let voice_path = PathBuf::from(path.trim());
+    voices::validate_voice_path(&voice_path)?;
+
+    let mut config = state
+        .config
+        .lock()
+        .map_err(|_| "Settings are unavailable.".to_string())?;
+    let old_voice = config.voice_model_path.clone();
+    let unchanged = same_voice_path(&old_voice, &voice_path.to_string_lossy());
+    let mut engine_started = false;
+
+    if !unchanged {
+        let engine_running = runtime
+            .lock()
+            .map(|guard| guard.is_some())
+            .map_err(|_| "The voice engine is unavailable.".to_string())?;
+
+        if engine_running {
+            match request_voice_change(runtime.inner(), voice_path.clone())? {
+                Some(rx) => wait_for_voice_result(rx, "Voice switch")?,
+                None => tracing::warn!("Voice engine stopped before the switch"),
+            }
+        } else {
+            crate::app::start_speech_runtime(&app, state.inner(), voice_path.clone())?;
+            engine_started = true;
+        }
+    }
+
+    let mut updated = config.clone();
+    updated.voice_model_path = voice_path.to_string_lossy().into_owned();
+
+    if let Err(err) = config::save_to_path(&state.config_path, &updated) {
+        if !unchanged && !engine_started {
+            if let Ok(Some(rx)) = request_voice_change(runtime.inner(), PathBuf::from(&old_voice)) {
+                if let Err(revert) = wait_for_voice_result(rx, "Restore previous voice") {
+                    tracing::error!(error = %revert, "Failed to restore the previous voice");
+                }
+            }
+        }
+        return Err(format!("Could not save the voice choice: {err}"));
+    }
+
+    *config = updated.clone();
+    tracing::info!(voice = %updated.voice_model_path, "Voice selected");
+    Ok(collect_view(&state, &updated))
 }
 
 /// Validate, persist, and apply settings without restarting the app.

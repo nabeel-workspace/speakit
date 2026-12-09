@@ -231,3 +231,14 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Amy licence:** its `MODEL_CARD` says "License: See URL" and points to `github.com/MycroftAI/mimic3-voices` (CC BY 4.0), so the catalog pins `license: "CC BY 4.0"` with the Creative Commons deed as `license_url` and the HF voice folder as `homepage`.
 - **Hash comparison:** the catalog accepts upper- or lower-case hex and the download check compares case-insensitively.
 
+### Phase 12 implementation decisions (2026-12-10)
+
+- **Download files:** the sidecar is fetched and verified first, then the model, each into `<file>.part` next to its final name. Both `.part` files must verify before either is renamed; the sidecar is renamed first, so a crash between the two renames leaves a model that voice discovery ignores. Cancel, failure and task errors delete both `.part` files, and leftover `.part` files are deleted at startup.
+- **Streaming:** 64 KiB chunks, SHA-256 updated while writing, 100 ms progress throttle, 20 s connect timeout and 900 s whole-request timeout. `DownloadManager` allows one download at a time and a second request is refused with the running id.
+- **Download states:** `downloading -> verifying -> installed | failed | cancelled`, sent as the `voice-download-progress` event with `{id, state, downloaded, total, message}`. Progress counts model bytes only, because the sidecar size is not in the catalog.
+- **Sample preview:** the mp3 is fetched to `%TEMP%`, decoded with `rodio::Decoder` and played once through a temporary `AudioPlayer`. `rodio` already pulls `symphonia-bundle-mp3`, so no feature and no new crate were added. The hotkey stops reads and voice previews but not a catalog sample.
+- **Opening links:** licence and source links open in the default browser through `ShellExecuteW` in `platform/windows.rs`. No shell or opener plugin was added. `settings::open_link` only accepts a `https` URL that appears in the shipped catalog.
+- **Settings window size:** 560 x 780, so the catalog and the "On this PC" list fit without scrolling on a standard screen.
+- **No voice at startup:** no Piper process is started, the tray keeps running, the settings window opens on the Voices section, and the hotkey shows "No voice installed â€” open Settings". Downloading or picking a voice starts the engine through `app::start_speech_runtime` and then writes `config.json`.
+- **Bundled voices removed:** `bundle.resources` now holds only `voices-catalog.json` and `piper-site/`. The tracked `.onnx.json` sidecars stay in `src-tauri/voices/` for development; the models stay gitignored.
+

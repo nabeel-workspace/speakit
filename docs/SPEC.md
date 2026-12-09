@@ -20,8 +20,10 @@ Exact versions are NOT guessed here. Phase 0 reads the official sources and writ
 | Config | `config.json` read/written with `serde_json` | edited through the settings window |
 | Logging | `tracing` + file in `%APPDATA%\SpeakIt\logs\` | |
 | Frontend | vanilla HTML/CSS/JS in `dist/`, Tauri webview (settings window only) | no framework, no build step, no network |
+| Voice catalog | `src-tauri/voices-catalog.json`, shipped as a resource | adding a voice is a JSON edit |
+| Voice download | `reqwest` 0.13.5 (`rustls`) + `sha2`, Rust-side only | the only place that opens a socket; see ADR 0003 and ADR 0004 |
 
-Forbidden: any HTTP client crate (`reqwest`, `ureq`, `hyper` as a direct dependency), any telemetry, any auto-updater.
+Forbidden: any HTTP client other than `reqwest` inside `download.rs`, any telemetry, any auto-updater, any remote catalog.
 Rule: ask before adding any dependency not in this table.
 
 ## 2.3 Piper integration (decided in Phase 0)
@@ -89,7 +91,15 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 
 **Flow 3: quit**
 1. Right-click tray icon, Quit.
-2. App stops audio, stops the Piper process, exits. No Piper process stays behind.
+2. App stops audio, stops the Piper process, exits. No Piper process stays behind. A running download is cancelled and its `.part` files are deleted.
+
+**Flow 4: install a voice (first run)**
+1. The app starts with no usable voice. The tray stays, the settings window opens on the Voices section, and the hotkey shows "No voice installed — open Settings".
+2. The catalog lists the voices. Nothing is downloaded by itself.
+3. **Sample** plays the catalog mp3 for that voice. No model is installed.
+4. **Download** streams the sidecar, then the model, shows progress, checks both SHA-256 values and the size, then moves both files into `%APPDATA%\SpeakIt\voices`.
+5. The new voice becomes the saved voice and the engine starts without a restart.
+6. Cancel or a failure deletes the `.part` files and leaves no usable partial file. **Retry** starts from zero.
 
 ## 2.6 Features and acceptance criteria
 
@@ -138,12 +148,12 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 
 ## 2.7 Screens / API surface
 - One screen: the settings window (F5), opened from the tray and hidden on close. There is no main window.
-- The window talks to the app through five Tauri commands (`get_settings`, `save_settings`, `close_settings`, `list_voices`, `preview_voice`) and one `settings-hidden` event that resets unsaved edits when the window is hidden.
+- The window talks to the app through ten Tauri commands (`get_settings`, `save_settings`, `close_settings`, `list_voices`, `preview_voice`, `select_voice`, `open_link`, `download_voice`, `cancel_download`, `preview_sample`) and one `settings-hidden` event that resets unsaved edits when the window is hidden.
 - Esc to stop is **not** in v1. Reason: a global Esc hook would break Esc in other apps. Only the hotkey stops speech or switches to a new selection.
 
 ## 2.8 Non-goals for v1
 - macOS and Linux builds
-- Voice download, voice training, or a native file picker (voices are files dropped into the voices folder)
+- Voice training, or a native file picker (voices come from the catalog or from files dropped into the voices folder)
 - Automatic voice switching or voice fallback
 - Kokoro or any second engine
 - Highlighting the spoken word
@@ -159,6 +169,8 @@ src-tauri/src/
   main.rs            start-up only
   app.rs             wiring: hotkey -> flow -> state
   config.rs          Config load/validate/save (pure parts unit-tested)
+  catalog.rs         shipped voice catalog: parse, validate, views
+  download.rs        the only network code: stream, hash, verify, install
   settings.rs        settings window commands + validation (pure parts unit-tested)
   voices.rs          voice discovery, friendly names, path validation
   sentences.rs       sentence splitter (pure, unit-tested)
@@ -173,7 +185,8 @@ src-tauri/src/
 - All Windows-specific code lives in `platform/windows.rs`. This keeps later macOS and Linux work small.
 - The settings window is the only UI: plain HTML/CSS/JS in `dist/`, loaded by Tauri. No frontend framework, dev server, or network access.
 - Settings are validated before they are persisted; `config.json` is replaced atomically. A hotkey change is registered before the old hotkey is removed, and a voice change starts the new engine before the old one is stopped, so a conflict or load failure leaves the app unchanged.
-- Voices are discovered from `%APPDATA%\SpeakIt\voices` plus the installed `voices` folder. A file is listed only when `<name>.onnx` has a matching `<name>.onnx.json` sidecar. Voices are never downloaded or silently substituted.
+- Voice models are not bundled. `voices-catalog.json` lists what can be installed; each entry pins the byte size and the SHA-256 of both the model and its sidecar. A download streams to `.part` files, verifies both hashes, then renames both files into `%APPDATA%\SpeakIt\voices`. Voices are downloaded only when the user asks, and are never substituted or fallen back to.
+- Voices are discovered from `%APPDATA%\SpeakIt\voices` plus the installed `voices` folder. A file is listed only when `<name>.onnx` has a matching `<name>.onnx.json` sidecar, so a hand-dropped voice such as `en_US-mei-high` stays usable.
 - The app talks to speech only through the `SpeechEngine` trait, so Kokoro can be added later.
 - No `unwrap()` or `expect()` outside tests. Return errors and log them.
 - Never log the selected text. Log only its length. (The text may be private.)

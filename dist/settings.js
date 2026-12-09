@@ -18,6 +18,9 @@
     voiceSelect: $("voice-select"),
     voicePath: $("voice-path"),
     voicesDir: $("voices-dir"),
+    catalogList: $("catalog-list"),
+    voicesEmpty: $("voices-empty"),
+    voiceSummary: $("voice-summary"),
     previewVoiceBtn: $("preview-voice"),
     refreshVoicesBtn: $("refresh-voices"),
     configPath: $("config-path"),
@@ -81,6 +84,9 @@
   let busy = false;
   let currentHotkey = "Ctrl+Alt+R";
   let currentVoicePath = "";
+  let catalog = [];
+  let downloads = new Map();
+  let downloadBusy = false;
 
   const formatSpeed = (value) => `${Number(value).toFixed(2)}×`;
   const formatVolume = (value) => `${Math.round(Number(value) * 100)}%`;
@@ -166,11 +172,201 @@
     els.speedValue.textContent = formatSpeed(view.speed);
     els.volumeValue.textContent = formatVolume(view.volume);
     populateVoices(view.voices, view.voiceModelPath);
+    catalog = view.catalog ?? [];
+    renderCatalog();
     els.voicesDir.textContent = view.voicesDir;
     els.configPath.textContent = view.version
       ? `SpeakIt ${view.version} · Config: ${view.configPath}`
       : `Config: ${view.configPath}`;
     dirty = false;
+  }
+
+  const formatBytes = (bytes) => `${(Number(bytes || 0) / (1024 * 1024)).toFixed(1)} MB`;
+
+  function catalogName(id) {
+    const entry = catalog.find((voice) => voice.id === id);
+    return entry ? entry.name : id;
+  }
+
+  function downloadState(id) {
+    return downloads.get(id) || { state: "idle" };
+  }
+
+  function linkNode(text, url) {
+    const link = document.createElement("a");
+    link.textContent = text;
+    link.href = "#";
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      openLink(url);
+    });
+    return link;
+  }
+
+  async function openLink(url) {
+    if (!invoke) return;
+    try {
+      await invoke("open_link", { url });
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    }
+  }
+
+  function actionButton(label, className, onClick, disabled = false) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.textContent = label;
+    button.disabled = disabled;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function renderCatalog() {
+    if (!els.catalogList) return;
+    els.catalogList.replaceChildren();
+
+    const installedCount = catalog.filter((voice) => voice.installed).length;
+    els.voiceSummary.textContent =
+      installedCount === 0 ? "None installed" : `${installedCount} installed`;
+    els.voicesEmpty.hidden = installedCount > 0;
+
+    for (const voice of catalog) {
+      const item = document.createElement("li");
+      item.className = "catalog-item";
+
+      const title = document.createElement("p");
+      title.className = "catalog-title";
+      const name = document.createElement("strong");
+      name.textContent = voice.name;
+      const meta = document.createElement("span");
+      meta.className = "catalog-meta";
+      meta.textContent = `${voice.language}, ${voice.quality} · ${formatBytes(voice.sizeBytes)}`;
+      title.append(name, meta);
+
+      const links = document.createElement("p");
+      links.className = "catalog-links";
+      links.append(document.createTextNode(voice.license ? `${voice.license} · ` : "Licence not stated · "));
+      if (voice.licenseUrl) links.append(linkNode("Licence", voice.licenseUrl));
+      if (voice.licenseUrl && voice.homepage) links.append(document.createTextNode(" · "));
+      if (voice.homepage) links.append(linkNode("Source", voice.homepage));
+
+      const actions = document.createElement("div");
+      actions.className = "catalog-actions";
+      const progress = downloadState(voice.id);
+      const running = progress.state === "downloading" || progress.state === "verifying";
+      const inUse = Boolean(
+        voice.installedPath && voice.installedPath === currentVoicePath,
+      );
+
+      if (voice.installed) {
+        actions.append(
+          actionButton(inUse ? "In use" : "Use", "btn btn-small", () => useVoice(voice.installedPath), inUse),
+        );
+      } else if (running) {
+        actions.append(actionButton("Cancel", "btn btn-small", () => cancelDownload(voice.id)));
+      } else {
+        actions.append(
+          actionButton(
+            progress.state === "failed" ? "Retry" : "Download",
+            "btn btn-small btn-primary",
+            () => downloadVoice(voice.id),
+            downloadBusy,
+          ),
+        );
+      }
+
+      if (voice.sampleUrl && !running) {
+        actions.append(actionButton("Sample", "btn btn-small", () => playSample(voice.id)));
+      }
+
+      item.append(title, links, actions);
+
+      if (running) {
+        const percent = progress.total
+          ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+          : 0;
+        const wrap = document.createElement("div");
+        wrap.className = "progress";
+        const track = document.createElement("div");
+        track.className = "progress-track";
+        const bar = document.createElement("div");
+        bar.className = "progress-bar";
+        bar.style.width = `${percent}%`;
+        track.append(bar);
+        const label = document.createElement("span");
+        label.textContent =
+          progress.state === "verifying"
+            ? "Checking…"
+            : `${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`;
+        wrap.append(track, label);
+        item.append(wrap);
+      } else if (progress.state === "failed" && progress.message) {
+        const error = document.createElement("p");
+        error.className = "catalog-error";
+        error.textContent = progress.message;
+        item.append(error);
+      }
+
+      els.catalogList.append(item);
+    }
+  }
+
+  async function useVoice(path) {
+    if (!invoke || !path) return;
+    setStatus("Loading voice…");
+    try {
+      const view = await invoke("select_voice", { path });
+      renderView(view);
+      setStatus("Voice selected. Reads use it now.", "ok");
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    }
+  }
+
+  async function downloadVoice(id) {
+    if (!invoke || downloadBusy) return;
+    downloadBusy = true;
+    downloads.set(id, { state: "downloading", downloaded: 0, total: 0 });
+    renderCatalog();
+    setStatus(`Downloading ${catalogName(id)}…`);
+
+    try {
+      const outcome = await invoke("download_voice", { id });
+      downloads.set(id, { state: "installed" });
+      downloadBusy = false;
+      await useVoice(outcome.modelPath);
+      setStatus(`Downloaded ${catalogName(id)}. Reads use it now.`, "ok");
+    } catch (err) {
+      downloads.set(id, { state: "failed", message: errorText(err) });
+      setStatus(errorText(err), "error");
+    } finally {
+      downloadBusy = false;
+      renderCatalog();
+    }
+  }
+
+  async function cancelDownload(id) {
+    if (!invoke) return;
+    try {
+      await invoke("cancel_download", { id });
+      downloads.set(id, { state: "idle" });
+      setStatus("Download cancelled. No files were kept.", "");
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    }
+    renderCatalog();
+  }
+
+  async function playSample(id) {
+    if (!invoke) return;
+    setStatus(`Playing the ${catalogName(id)} sample…`);
+    try {
+      await invoke("preview_sample", { id });
+      setStatus("Sample finished.", "ok");
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    }
   }
 
   async function load() {
@@ -438,6 +634,19 @@
     listen("settings-hidden", () => {
       if (recording) stopRecording();
       load();
+    }).catch(() => {});
+
+    listen("voice-download-progress", (event) => {
+      const update = event?.payload;
+      if (!update?.id) return;
+      downloads.set(update.id, update);
+      renderCatalog();
+      if (update.state === "downloading" && update.total) {
+        const percent = Math.min(100, Math.round((update.downloaded / update.total) * 100));
+        setStatus(`Downloading ${catalogName(update.id)}… ${percent}%`);
+      } else if (update.state === "verifying") {
+        setStatus(`Checking ${catalogName(update.id)}…`);
+      }
     }).catch(() => {});
   }
 

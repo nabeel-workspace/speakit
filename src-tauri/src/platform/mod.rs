@@ -20,6 +20,19 @@ pub fn configure_hidden_process(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Open an `https` link in the default browser.
+pub fn open_url(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::open_url(url)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
+        Err("Opening links is only supported on Windows in v1".to_string())
+    }
+}
+
 /// Normalize a path for case-insensitive comparison on Windows.
 pub fn path_key(path: &Path) -> String {
     #[cfg(target_os = "windows")]

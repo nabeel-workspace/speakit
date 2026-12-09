@@ -81,11 +81,20 @@
           </label>
         </section>
 
-        <section class="panel">
+        <section class="panel" id="voices-panel">
           <div class="panel-head">
-            <label for="voice-select">Voice</label>
-            <span class="tag">One at a time</span>
+            <span class="label">Voices</span>
+            <span id="voice-summary" class="tag tag-muted">None installed</span>
           </div>
+
+          <p id="voices-empty" class="empty">
+            No voice is installed yet. Listen to a sample, then download the voice
+            you want. Reads use no network after the download.
+          </p>
+
+          <ul id="catalog-list" class="catalog"></ul>
+
+          <h2 class="subhead">On this PC</h2>
           <div class="voice-row">
             <select id="voice-select"></select>
             <button type="button" id="refresh-voices" class="btn btn-small">Refresh</button>
@@ -95,8 +104,8 @@
             <button type="button" id="preview-voice" class="btn btn-small">Preview</button>
           </div>
           <p class="hint">
-            Preview speaks a sample without changing the saved voice. Add
-            <code>.onnx</code> and <code>.onnx.json</code> files to
+            Preview speaks a sample of the selected voice with the current speed
+            and volume. Add <code>.onnx</code> and <code>.onnx.json</code> files to
             <span id="voices-dir" class="mono">the voices folder</span>, then Refresh.
           </p>
         </section>

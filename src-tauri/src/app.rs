@@ -1,5 +1,6 @@
 use crate::catalog;
 use crate::config::{self, Config};
+use crate::download;
 use crate::platform::{self, SelectionError, SelectionOutcome};
 use crate::sentences::{self, has_speakable_content};
 use crate::settings::{self, AppSettings};
@@ -958,8 +959,9 @@ pub(crate) fn register_global_hotkey(app: &AppHandle, hotkey_str: &str) -> Resul
             if event.state == ShortcutState::Pressed {
                 if let Some(state) = app_handle.try_state::<Mutex<Option<SpeechRuntime>>>() {
                     if let Ok(guard) = state.lock() {
-                        if let Some(runtime) = guard.as_ref() {
-                            runtime.handle_hotkey_pressed();
+                        match guard.as_ref() {
+                            Some(runtime) => runtime.handle_hotkey_pressed(),
+                            None => notify_user(app_handle, "No voice installed — open Settings"),
                         }
                     }
                 }
@@ -968,6 +970,38 @@ pub(crate) fn register_global_hotkey(app: &AppHandle, hotkey_str: &str) -> Resul
         .map_err(|err| format!("Could not register hotkey: {err}"))?;
 
     tracing::info!(hotkey = hotkey_str, "Global hotkey registered");
+    Ok(())
+}
+
+/// Start the speech engine for `model_path` after a voice is installed.
+///
+/// Used when the app started with no voice and the user downloads or picks
+/// one. On failure nothing is replaced, so the previous state is kept.
+pub(crate) fn start_speech_runtime(
+    app: &AppHandle,
+    settings: &AppSettings,
+    model_path: PathBuf,
+) -> Result<(), String> {
+    let tray = app
+        .tray_by_id("main-tray")
+        .ok_or_else(|| "The tray icon is not available.".to_string())?;
+
+    let runtime = SpeechRuntime::start(
+        app.clone(),
+        tray,
+        settings.python_exe.clone(),
+        settings.python_path.clone(),
+        model_path,
+        Arc::clone(&settings.live),
+    )?;
+
+    let holder = app
+        .try_state::<Mutex<Option<SpeechRuntime>>>()
+        .ok_or_else(|| "The speech state is not available.".to_string())?;
+    let mut guard = holder
+        .lock()
+        .map_err(|_| "The speech state is unavailable.".to_string())?;
+    *guard = Some(runtime);
     Ok(())
 }
 
@@ -984,7 +1018,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             settings::save_settings,
             settings::close_settings,
             settings::list_voices,
-            settings::preview_voice
+            settings::preview_voice,
+            settings::select_voice,
+            settings::open_link,
+            download::download_voice,
+            download::cancel_download,
+            download::preview_sample
         ])
         .setup(|app| {
             let app_dir = config::resolve_app_dir(
@@ -1038,8 +1077,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 ));
             }
 
+            let removed_partials = download::purge_partials(&voices_dir);
+            if removed_partials > 0 {
+                tracing::info!(removed_partials, "Removed partial voice downloads");
+            }
+
+            let (python_exe, python_path) =
+                PiperEngine::resolve_python_env(resource_dir.as_deref(), Some(&app_dir));
+
             let catalog_path = resolve_catalog_path(resource_dir.as_ref(), &app_dir);
-            match catalog::VoiceCatalog::load(&catalog_path) {
+            let voice_catalog = match catalog::VoiceCatalog::load(&catalog_path) {
                 Ok((voice_catalog, warnings)) => {
                     for warning in &warnings {
                         tracing::warn!(
@@ -1064,6 +1111,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                             "Voice available to install"
                         );
                     }
+                    voice_catalog
                 }
                 Err(err) => {
                     tracing::warn!(
@@ -1071,16 +1119,21 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         error = %err,
                         "Voice catalog could not be loaded"
                     );
+                    catalog::VoiceCatalog::default()
                 }
-            }
+            };
 
             app.manage(AppSettings {
                 config: Mutex::new(loaded_cfg.clone()),
                 config_path: config_path.clone(),
                 live: Arc::clone(&live),
                 voice_dirs,
-                voices_dir,
+                voices_dir: voices_dir.clone(),
+                catalog: voice_catalog,
+                python_exe: python_exe.clone(),
+                python_path: python_path.clone(),
             });
+            app.manage(Arc::new(download::DownloadManager::new()));
 
             let settings_item =
                 MenuItemBuilder::with_id(TRAY_SETTINGS_ID, "Settings…").build(app)?;
@@ -1116,29 +1169,41 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 })
                 .build(app)?;
 
-            let (python_exe, python_path) =
-                PiperEngine::resolve_python_env(resource_dir.as_deref(), Some(&app_dir));
-
             let model_path = PathBuf::from(&loaded_cfg.voice_model_path);
-            let runtime = match SpeechRuntime::start(
-                app.handle().clone(),
-                tray,
-                python_exe,
-                python_path,
-                model_path,
-                live,
-            ) {
-                Ok(runtime) => {
-                    if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {
-                        runtime.speak("SpeakIt is ready.".to_string());
+            let voice_ready = crate::voices::validate_voice_path(&model_path).is_ok();
+            let runtime = if voice_ready {
+                match SpeechRuntime::start(
+                    app.handle().clone(),
+                    tray,
+                    python_exe.clone(),
+                    python_path.clone(),
+                    model_path.clone(),
+                    live,
+                ) {
+                    Ok(runtime) => {
+                        if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {
+                            runtime.speak("SpeakIt is ready.".to_string());
+                        }
+                        Some(runtime)
                     }
-                    Some(runtime)
+                    Err(err) => {
+                        tracing::error!(error = %err, "Failed to start speech runtime");
+                        notify_user(app.handle(), "Voice engine stopped");
+                        None
+                    }
                 }
-                Err(err) => {
-                    tracing::error!(error = %err, "Failed to start speech runtime");
-                    notify_user(app.handle(), "Voice engine stopped");
-                    None
+            } else {
+                // No voice installed: keep the tray app running, open the
+                // catalog, and never download anything without the user's ask.
+                tracing::warn!(
+                    voice = %model_path.display(),
+                    "No voice installed; waiting for a voice download"
+                );
+                notify_user(app.handle(), "No voice installed — open Settings");
+                if let Err(err) = settings::open_window(app.handle()) {
+                    tracing::error!(error = %err, "Failed to open the voices window");
                 }
+                None
             };
             app.manage(Mutex::new(runtime));
 
