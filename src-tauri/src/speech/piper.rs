@@ -530,4 +530,65 @@ mod tests {
 
         engine.shutdown();
     }
+
+    /// Manual measurement for every bundled voice. Run with:
+    /// `cargo test -- --ignored --nocapture measure_bundled_voice_latency`
+    #[test]
+    #[ignore = "loads every bundled voice; run explicitly with --ignored"]
+    fn measure_bundled_voice_latency() {
+        let voices_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("voices");
+        let models = [
+            "en_US-amy-medium.onnx",
+            "en_US-mei-high.onnx",
+            "fortune-en-multi.onnx",
+        ];
+        let (python_exe, python_path) = PiperEngine::resolve_python_env(None, None);
+        let options = SpeechOptions {
+            length_scale: 1.0,
+            volume: 1.0,
+        };
+        let selection = "First sentence starts right away. \
+                         Second sentence keeps the voice steady. \
+                         Third sentence completes the three-sentence check.";
+        let first_sentence = crate::sentences::split_sentences(selection, 20_000)
+            .sentences
+            .into_iter()
+            .next()
+            .expect("selection has a sentence");
+
+        for model_name in models {
+            let model = voices_dir.join(model_name);
+            if !model.is_file() {
+                println!("VOICE_LATENCY {model_name}: missing, skipped");
+                continue;
+            }
+
+            let mut engine =
+                match PiperEngine::start(python_exe.clone(), python_path.clone(), model) {
+                    Ok(engine) => engine,
+                    Err(err) => {
+                        println!("VOICE_LATENCY {model_name}: start failed: {err}");
+                        continue;
+                    }
+                };
+
+            for run in 1..=3 {
+                let started = Instant::now();
+                let segment = match engine.synthesize(&first_sentence, options) {
+                    Ok(segment) => segment,
+                    Err(err) => {
+                        println!("VOICE_LATENCY {model_name} run {run}: synthesize failed: {err}");
+                        break;
+                    }
+                };
+                let first_audio_ms = started.elapsed().as_millis() as u64;
+                println!(
+                    "VOICE_LATENCY {model_name} run {run}: first_audio_ms={first_audio_ms} samples={}",
+                    segment.samples.len()
+                );
+            }
+
+            engine.shutdown();
+        }
+    }
 }

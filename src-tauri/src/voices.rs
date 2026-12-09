@@ -18,13 +18,23 @@ pub struct VoiceInfo {
 
 /// Scan the configured voice folders for usable Piper voices.
 ///
-/// The current voice's folder is included so a voice selected from another
-/// folder still appears in the list. Duplicate paths are shown once.
+/// The current voice's folder is scanned first so a voice selected from another
+/// folder still appears in the list. Duplicate paths and same-named files are
+/// shown once, with the configured copy winning.
 pub fn collect_voices(dirs: &[PathBuf], current: &Path) -> Vec<VoiceInfo> {
-    let mut candidates: Vec<PathBuf> = dirs.to_vec();
+    // Scan the configured voice's own folder first: when the same file name
+    // exists in several folders, the copy the user actually selected wins.
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(parent) = current.parent() {
         candidates.push(parent.to_path_buf());
     }
+    candidates.extend(dirs.iter().cloned());
+
+    let mut seen_dirs = HashSet::new();
+    candidates.retain(|dir| {
+        let key = dir.to_string_lossy().to_ascii_lowercase();
+        seen_dirs.insert(key)
+    });
 
     let mut seen = HashSet::new();
     let mut seen_names = HashSet::new();
@@ -131,60 +141,119 @@ fn describe_voice(path: &Path) -> VoiceInfo {
     });
 
     let parts: Vec<&str> = stem.split('-').collect();
-    let filename_language_code = parts.first().copied().filter(|part| is_language_code(part));
-    let language_code = filename_language_code.map(str::to_string).or_else(|| {
-        sidecar_language_code
-            .as_deref()
-            .filter(|code| is_language_code(code))
-            .map(str::to_string)
+    let filename_language = parts.first().copied().filter(|part| is_language_code(part));
+
+    if let Some(filename_language) = filename_language {
+        let name_token = parts.get(1).copied().unwrap_or(stem.as_str());
+        let quality = sidecar_quality
+            .clone()
+            .or_else(|| parts.get(2).map(|part| (*part).to_string()))
+            .unwrap_or_default();
+        return voice_info(path, file_name, name_token, filename_language, quality);
+    }
+
+    if let Some(sidecar_language) = sidecar_language_code
+        .as_deref()
+        .filter(|code| is_language_tag(code))
+    {
+        let (name_token, inferred_quality) = sidecar_name_parts(&stem, sidecar_language);
+        let quality = sidecar_quality.or(inferred_quality).unwrap_or_default();
+        return voice_info(path, file_name, &name_token, sidecar_language, quality);
+    }
+
+    VoiceInfo {
+        path: path.display().to_string(),
+        file_name,
+        name: stem.replace('-', " "),
+        language: String::new(),
+        quality: sidecar_quality.unwrap_or_default(),
+    }
+}
+
+fn voice_info(
+    path: &Path,
+    file_name: String,
+    name_token: &str,
+    language_code: &str,
+    quality: String,
+) -> VoiceInfo {
+    let language = language_label(language_code);
+    let name = if quality.is_empty() {
+        format!("{} ({language})", title_case(name_token))
+    } else {
+        format!("{} ({language}, {quality})", title_case(name_token))
+    };
+    VoiceInfo {
+        path: path.display().to_string(),
+        file_name,
+        name,
+        language,
+        quality,
+    }
+}
+
+/// Build a display name for a file whose language code comes from the sidecar.
+///
+/// `fortune-en-multi` loses the `en` language token and shows as `Fortune`,
+/// while a custom `my-cool-voice` keeps its whole stem. A trailing quality
+/// token is removed too, and an empty result falls back to the full stem.
+fn sidecar_name_parts(stem: &str, language_code: &str) -> (String, Option<String>) {
+    let parts: Vec<&str> = stem.split('-').collect();
+    let primary = language_code.split('_').next().unwrap_or(language_code);
+    let language_index = parts.iter().position(|part| {
+        part.eq_ignore_ascii_case(language_code) || part.eq_ignore_ascii_case(primary)
     });
 
-    if let Some(language_code) = language_code {
-        let name_token = if filename_language_code.is_some() {
-            parts.get(1).copied().unwrap_or(stem.as_str())
-        } else {
-            parts.first().copied().unwrap_or(stem.as_str())
-        };
-        let language = language_label(&language_code);
-        let quality = sidecar_quality.clone().unwrap_or_else(|| {
-            if filename_language_code.is_some() {
-                parts.get(2).copied().unwrap_or("").to_string()
-            } else {
-                String::new()
-            }
-        });
-        let name = if quality.is_empty() {
-            format!("{} ({language})", title_case(name_token))
-        } else {
-            format!("{} ({language}, {quality})", title_case(name_token))
-        };
-        VoiceInfo {
-            path: path.display().to_string(),
-            file_name,
-            name,
-            language,
-            quality,
-        }
-    } else {
-        VoiceInfo {
-            path: path.display().to_string(),
-            file_name,
-            name: stem.replace('-', " "),
-            language: String::new(),
-            quality: sidecar_quality.unwrap_or_default(),
-        }
+    let inferred_quality = language_index
+        .and_then(|index| parts.get(index + 1))
+        .filter(|part| is_quality_token(part))
+        .map(|part| (*part).to_string());
+
+    let mut kept: Vec<&str> = match language_index {
+        Some(index) => parts[..index].to_vec(),
+        None => parts.clone(),
+    };
+
+    if kept.last().is_some_and(|part| is_quality_token(part)) {
+        kept.pop();
     }
+
+    let name = kept.join(" ");
+    let name = if name.trim().is_empty() {
+        stem.replace('-', " ")
+    } else {
+        name
+    };
+    (name, inferred_quality)
+}
+
+fn is_quality_token(token: &str) -> bool {
+    ["x_low", "x-low", "low", "medium", "high"]
+        .iter()
+        .any(|quality| token.eq_ignore_ascii_case(quality))
+}
+
+fn is_language_tag(code: &str) -> bool {
+    let mut parts = code.split('_');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(language), None, None) => is_language(language),
+        (Some(language), Some(region), None) => is_language(language) && is_region(region),
+        _ => false,
+    }
+}
+
+fn is_language(part: &str) -> bool {
+    part.len() == 2 && part.chars().all(|c| c.is_ascii_lowercase())
+}
+
+fn is_region(part: &str) -> bool {
+    part.len() == 2 && part.chars().all(|c| c.is_ascii_uppercase())
 }
 
 fn is_language_code(code: &str) -> bool {
     let mut parts = code.split('_');
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(language), Some(region), None) => {
-            language.len() == 2
-                && language.chars().all(|c| c.is_ascii_lowercase())
-                && region.len() == 2
-                && region.chars().all(|c| c.is_ascii_uppercase())
-        }
+        (Some(language), Some(region), None) => is_language(language) && is_region(region),
         _ => false,
     }
 }
@@ -309,5 +378,92 @@ mod tests {
         assert_eq!(voices.len(), 1);
         assert_eq!(voices[0].name, "my custom voice");
         assert!(voices[0].language.is_empty());
+    }
+
+    #[test]
+    fn names_sidecar_language_voices_without_truncating_custom_stem() {
+        let dir = TempDir::new("sidecar-name");
+        let fortune = dir.voice(
+            "fortune-en-multi.onnx",
+            Some(r#"{"audio":{"quality":"medium"},"language":{"code":"en_US"}}"#),
+        );
+        dir.voice(
+            "my-cool-voice.onnx",
+            Some(r#"{"language":{"code":"en_US"}}"#),
+        );
+
+        let voices = collect_voices(&[dir.path().to_path_buf()], &fortune);
+        assert_eq!(voices.len(), 2);
+
+        let fortune_voice = voices
+            .iter()
+            .find(|voice| voice.file_name == "fortune-en-multi.onnx")
+            .expect("fortune voice");
+        assert_eq!(fortune_voice.name, "Fortune (US English, medium)");
+        assert_eq!(fortune_voice.language, "US English");
+        assert_eq!(fortune_voice.quality, "medium");
+
+        let custom_voice = voices
+            .iter()
+            .find(|voice| voice.file_name == "my-cool-voice.onnx")
+            .expect("custom voice");
+        assert_eq!(custom_voice.name, "My cool voice (US English)");
+        assert_eq!(custom_voice.quality, "");
+    }
+
+    #[test]
+    fn does_not_strip_custom_names_with_a_two_letter_prefix() {
+        let dir = TempDir::new("ai-name");
+        let model = dir.voice("ai-voice.onnx", Some(r#"{"language":{"code":"en_US"}}"#));
+
+        let voices = collect_voices(&[dir.path().to_path_buf()], &model);
+        assert_eq!(voices[0].name, "Ai voice (US English)");
+    }
+
+    #[test]
+    fn accepts_a_bare_language_code_from_the_sidecar() {
+        let dir = TempDir::new("bare-code");
+        let model = dir.voice("fortune.onnx", Some(r#"{"language":{"code":"en"}}"#));
+
+        let voices = collect_voices(&[dir.path().to_path_buf()], &model);
+        assert_eq!(voices[0].name, "Fortune (English)");
+        assert_eq!(voices[0].language, "English");
+    }
+
+    #[test]
+    fn drops_a_trailing_quality_token_from_a_sidecar_named_voice() {
+        let dir = TempDir::new("trailing-quality");
+        let model = dir.voice(
+            "my-voice-high.onnx",
+            Some(r#"{"language":{"code":"en_US"}}"#),
+        );
+
+        let voices = collect_voices(&[dir.path().to_path_buf()], &model);
+        assert_eq!(voices[0].name, "My voice (US English)");
+    }
+
+    #[test]
+    fn prefers_configured_voice_folder_for_duplicate_file_name() {
+        let bundled = TempDir::new("duplicate-bundled");
+        let configured = TempDir::new("duplicate-configured");
+        bundled.voice(
+            "en_US-amy-medium.onnx",
+            Some(r#"{"audio":{"quality":"low"}}"#),
+        );
+        let configured_voice = configured.voice(
+            "en_US-amy-medium.onnx",
+            Some(r#"{"audio":{"quality":"high"}}"#),
+        );
+
+        let voices = collect_voices(
+            &[
+                bundled.path().to_path_buf(),
+                configured.path().to_path_buf(),
+            ],
+            &configured_voice,
+        );
+        assert_eq!(voices.len(), 1);
+        assert_eq!(voices[0].path, configured_voice.display().to_string());
+        assert_eq!(voices[0].quality, "high");
     }
 }

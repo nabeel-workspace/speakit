@@ -158,9 +158,9 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 
 ### Phase 9 Decisions (Voice Switcher)
 
-- **Voice folders:** `%APPDATA%\SpeakIt\voices` (created at startup) plus the installed `<resource_dir>\voices` folder. The current voice's own folder is also scanned so a voice chosen from another location stays visible. Duplicate paths are listed once.
+- **Voice folders:** `%APPDATA%\SpeakIt\voices` (created at startup) plus the installed `<resource_dir>\voices` folder. The current voice's own folder is also scanned so a voice chosen from another location stays visible. Duplicate paths and same-named files are listed once; the configured voice's folder is scanned first so the copy the user selected wins.
 - **Eligibility:** a voice is listed only when `<name>.onnx` exists and its `<name>.onnx.json` sidecar exists. No files are copied, moved, downloaded, or validated against a network service.
-- **Friendly names:** Piper filenames such as `en_US-amy-medium.onnx` become `Amy (US English, medium)`. The language label comes from the `xx_YY` prefix; quality comes from the sidecar's `audio.quality` when present, otherwise from the filename. Non-Piper filenames fall back to the stem with dashes replaced by spaces. Files whose first segment is not an `xx_YY` language code use the fallback, so `my-custom-voice.onnx` stays `my custom voice`.
+- **Friendly names:** Piper filenames such as `en_US-amy-medium.onnx` become `Amy (US English, medium)`. The language label comes from the `xx_YY` prefix; quality comes from the sidecar's `audio.quality` when present, otherwise from the filename. Files whose first segment is not an `xx_YY` language code use the sidecar's `language.code` when present (so `fortune-en-multi.onnx` becomes `Fortune (US English, medium)`), otherwise the stem with dashes replaced by spaces (so `my-custom-voice.onnx` stays `my custom voice`).
 - **Preview:** speaks the fixed sample `Hello. This is a preview of the selected voice.` with the current speed and volume. The saved voice and `config.json` are untouched. The current voice reuses the running engine; another voice uses a temporary `PiperEngine` that is shut down after the sample. Preview sets `SpeechState::Speaking`, so the normal hotkey stops it.
 - **Live switch:** the worker starts the new `PiperEngine` first, then shuts down the old supervisor and replaces it. If the new model fails to load, the old engine keeps running. `config.json` is written only after the switch succeeds; if the write fails, the worker switches back to the previous voice.
 - **Threading:** `preview_voice` is async and waits on a blocking task so a long sample does not block the Tauri main thread. `save_settings` stays synchronous and waits up to 90 seconds for the worker.
@@ -193,3 +193,19 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Scope:** the behavior is always on (no new config field). A voice preview is not a read: the hotkey only stops it. A press in the short window after a switch capture finishes and before the new read sets `Speaking` (while the worker finishes any in-flight synthesis) is ignored so the selection is not read twice, and an extra press during the switch capture is ignored.
 - **Switch latency:** the new read starts after any in-flight sentence synthesis finishes because the speech worker is single-threaded. The audio stop itself is still within 300 ms.
 - **No new dependencies:** the existing selection capture and clipboard restore path is reused.
+
+### Voice discovery hardening and bundled-voice latency (issues #13, #12, 2026-12-09)
+
+- **Bundled voices (0.4.2):** `en_US-amy-medium`, `en_US-mei-high` and `fortune-en-multi` are shipped from `src-tauri/voices/` through `bundle.resources`. Models stay gitignored; the `.onnx.json` sidecars are tracked. Installer sizes: `0.4.2` = 305,243,449 bytes and `0.4.3` = 305,226,011 bytes (~291 MiB). Size work is deliberately deferred to #11.
+- **Duplicate names:** the configured voice's own folder is scanned first, then `%APPDATA%\SpeakIt\voices`, then the installed `voices` folder. One entry is shown per file name, so the configured copy wins over an identical bundled file. `dist/settings.js` resolves a configured path to the listed entry by file name instead of adding a second option.
+- **Sidecar-only names:** when the filename has no `xx_YY` prefix, `language.code` from the sidecar supplies the language. The display token is everything before the first token matching the sidecar code or its primary subtag (`en_US` / `en`), with one trailing quality token (`x_low`, `low`, `medium`, `high`) removed. `fortune-en-multi` -> `Fortune (US English, medium)`; `my-cool-voice` -> `My cool voice (US English)`; a bare `en` sidecar code is accepted and labelled `English`.
+- **Multi-speaker voice:** `fortune-en-multi` has 7 speakers in its sidecar; the app always uses Piper's default speaker 0. A speaker selector is not in v1.
+- **Measured latency (0.4.3, warm worker, first sentence of the 3-sentence sample, 2026-12-09):**
+
+  | Voice | run 1 | run 2 | run 3 |
+  |---|---|---|---|
+  | `en_US-amy-medium` | 384 ms | 279 ms | 272 ms |
+  | `en_US-mei-high` | 894 ms | 827 ms | 760 ms |
+  | `fortune-en-multi` | 305 ms | 214 ms | 208 ms |
+
+  All are under the 1500 ms target. Reproduce with `cargo test --manifest-path src-tauri/Cargo.toml measure_bundled_voice_latency -- --ignored --nocapture`.
