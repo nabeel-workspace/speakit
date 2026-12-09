@@ -130,27 +130,15 @@
       els.voiceSelect.append(option);
     }
 
-    const value = selected || "";
-    if (value && !seen.has(value)) {
-      const fileName = voiceLabel(value).toLowerCase();
-      const existing = Array.from(els.voiceSelect.options).find(
-        (option) => voiceLabel(option.value).toLowerCase() === fileName
-      );
-      if (existing) {
-        // Keep the configured path, but reuse the single visible entry instead
-        // of adding a second option with the same file name.
-        existing.value = value;
-        existing.title = value;
-      } else {
-        const option = document.createElement("option");
-        option.value = value;
-        option.textContent = voiceLabel(value);
-        option.title = value;
-        els.voiceSelect.append(option);
-      }
+    if (selected && !seen.has(selected)) {
+      const option = document.createElement("option");
+      option.value = selected;
+      option.textContent = voiceLabel(selected);
+      option.title = selected;
+      els.voiceSelect.append(option);
     }
 
-    if (value) els.voiceSelect.value = value;
+    if (selected) els.voiceSelect.value = selected;
     if (!els.voiceSelect.value && els.voiceSelect.options.length > 0) {
       els.voiceSelect.selectedIndex = 0;
     }

@@ -2,6 +2,7 @@
 mod windows;
 
 use crate::sentences::has_speakable_content;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,6 +18,18 @@ pub fn configure_hidden_process(cmd: &mut Command) {
     windows::configure_hidden_process(cmd);
     #[cfg(not(target_os = "windows"))]
     let _ = cmd;
+}
+
+/// Normalize a path for case-insensitive comparison on Windows.
+pub fn path_key(path: &Path) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        windows::path_key(path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        path.to_string_lossy().into_owned()
+    }
 }
 
 /// Errors returned by a `ClipboardBackend`.

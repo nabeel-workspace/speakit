@@ -8,6 +8,7 @@ use enigo::{
     Enigo, Key, Keyboard, Settings,
 };
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,11 @@ unsafe extern "system" {
 /// Hide the console window when spawning background helper processes on Windows.
 pub fn configure_hidden_process(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// Case-insensitive key for comparing Windows paths.
+pub fn path_key(path: &Path) -> String {
+    path.to_string_lossy().to_ascii_lowercase()
 }
 
 fn any_modifier_pressed() -> bool {
