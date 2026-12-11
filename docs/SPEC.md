@@ -2,7 +2,7 @@
 
 ## 2.1 Context
 - **App:** tray-first Windows app with one small settings window. No main window.
-- **User:** one developer (me), on Windows 10/11 x64.
+- **User:** anyone on Windows 10/11 x64 who wants selected text read aloud.
 - **Problem:** hear selected text in a good offline voice with no lag.
 
 ## 2.2 Tech stack (fixed)
@@ -127,7 +127,10 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 - The tray menu has two items: **Settings…** and **Quit**.
 - Double-clicking the tray icon opens Settings.
 - Tooltip text is "SpeakIt" when idle and "SpeakIt: speaking" when speaking.
-- Only one copy of the app can run. A second launch exits immediately.
+- Only one copy of the app can run. A second launch (desktop or Start menu
+  shortcut) exits immediately and opens Settings in the running copy.
+- Every launch opens Settings. This is how first install shows the voice
+  catalog, and how the desktop and Start menu shortcuts open the window.
 
 ### F4: Piper stays loaded, sentence by sentence
 - Given the app has started, then the Piper process is started once per selected voice and kept alive. It is never restarted per read.

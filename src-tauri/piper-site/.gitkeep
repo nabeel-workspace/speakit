@@ -1,0 +1,3 @@
+# Keeps the directory in a clean clone so tauri-build can resolve the
+# `piper-site/` bundle resource. Local and release builds install the Piper
+# runtime here; its contents are gitignored.

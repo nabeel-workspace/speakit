@@ -51,13 +51,13 @@ Tested options in order A -> B -> C:
 
 Tested 3 English voices downloaded from `rhasspy/piper-voices` via `python -m piper.download_voices` into `spike/voices/`:
 
-- `en_US-lessac-medium` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_US-lessac-medium.wav`
+- `en_US-lessac-medium` -> `spike\en_US-lessac-medium.wav`
   - Model load time: `12136.7 ms`
   - 3-sentence sample synthesis: `4835.8 ms`
-- `en_US-amy-medium` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_US-amy-medium.wav`
+- `en_US-amy-medium` -> `spike\en_US-amy-medium.wav`
   - Model load time: `7236.3 ms`
   - 3-sentence sample synthesis: `1593.8 ms`
-- `en_GB-alba-medium` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_GB-alba-medium.wav`
+- `en_GB-alba-medium` -> `spike\en_GB-alba-medium.wav`
   - Model load time: `6314.7 ms`
   - 3-sentence sample synthesis: `1224.4 ms`
 
@@ -80,9 +80,9 @@ Warm synthesis latency (`405 ms` to `740 ms`) is well under the `1500 ms` target
 Checked `python -m piper.download_voices`: `en_US-amy` only exists in `low` and `medium` (no `en_US-amy-high`). Available `high` English voices are `en_US-lessac-high`, `en_US-ljspeech-high`, `en_GB-cori-high`, `en_US-ryan-high`, and `en_US-libritts-high`.
 
 Generated 3-sentence samples for female `high` voices:
-- `en_US-lessac-high` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_US-lessac-high.wav` (`load=7276.5 ms`, `synth_3_sentences=6342.4 ms`)
-- `en_US-ljspeech-high` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_US-ljspeech-high.wav` (`load=5523.7 ms`, `synth_3_sentences=5911.1 ms`)
-- `en_GB-cori-high` -> `C:\Users\Dpointed-1\Documents\GitHub\speakit\spike\en_GB-cori-high.wav` (`load=6178.8 ms`, `synth_3_sentences=5128.5 ms`)
+- `en_US-lessac-high` -> `spike\en_US-lessac-high.wav` (`load=7276.5 ms`, `synth_3_sentences=6342.4 ms`)
+- `en_US-ljspeech-high` -> `spike\en_US-ljspeech-high.wav` (`load=5523.7 ms`, `synth_3_sentences=5911.1 ms`)
+- `en_GB-cori-high` -> `spike\en_GB-cori-high.wav` (`load=6178.8 ms`, `synth_3_sentences=5128.5 ms`)
 
 Warm worker single-sentence latency (`en_US-lessac-high`):
 - Worker ready: `5645.7 ms`
@@ -243,4 +243,13 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Bundled voices removed:** `bundle.resources` now holds only `voices-catalog.json` and `piper-site/`. The tracked `.onnx.json` sidecars stay in `src-tauri/voices/` for development; the models stay gitignored. The generated `installer.nsi` was checked: it lists zero voice models, zero `tashkeel/model.onnx` and the catalog twice.
 - **Installer size (measured 2026-12-10):** removing the models alone gave **59,688,908 B** (~57 MB), over the 40 MB gate: the ONNX weights barely compress, so the earlier "36 MB" estimate was optimistic. `scripts/prune-piper-site.ps1` now removes 25.3 MB that an English build never loads â€” `piper/hebrew` (20.4 MB, Hebrew niqqud model), `piper/tashkeel/model.onnx` (4.6 MB, Arabic diacritics) and `piper/train` (0.3 MB). Both are imported lazily inside the Hebrew and Arabic phonemizer branches, and `cargo test piper_` still synthesizes real audio afterwards. The 0.5.1 installer measured **35,584,145 B** (33.94 MiB); the pre-review-fix 0.5.0 build was 35,559,191 B. Restore the full bundle with `python -m pip install --target src-tauri/piper-site piper-tts==1.8.0`.
 - **Live download test:** `cargo test live_download_amy_from_hugging_face -- --ignored` downloaded Amy's 63,221,984 bytes in 35.7 s, verified both SHA-256 values, installed both files and left no `.part` file. `cargo test` itself stays network-free; this test is ignored.
+
+### Open-source release prep (2026-12-11)
+
+- **Licence:** the SpeakIt source is MIT. The installer bundles the GPL-3.0 Piper runtime as a separate program, so the GPL text ships with it at `resources\licenses\GPL-3.0.txt`; `LICENSE` and `THIRD_PARTY_NOTICES.md` state that the MIT grant covers only the SpeakIt source.
+- **Clean-clone builds:** `tauri-build` copies every `bundle.resources` entry during the build script, so a missing `src-tauri/piper-site/` fails `cargo check`, `clippy` and `test`. The folder keeps a tracked `.gitkeep` and ignores its contents; the Piper runtime is installed only for local runs and releases.
+- **CI:** the workflow runs fmt, clippy and test on a clean clone. Piper integration tests skip when the ignored voice models are absent, so CI needs no download.
+- **Repository metadata:** description, homepage and topics are set, Discussions is enabled, and private vulnerability reporting is enabled once the repository is public.
+- **Installer size (measured 2026-12-12):** 0.6.1 is **35,586,150 B**, still under the 40 MiB gate after adding `licenses/GPL-3.0.txt` (35.8 KB) and the `piper-site/.gitkeep` placeholder (shipped as a 3-line file, 264 B). The earlier 0.6.0 build (35,587,125 B) is superseded and not published.
+
 

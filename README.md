@@ -1,64 +1,105 @@
 # SpeakIt
 
-Tray-first Windows text-to-speech utility using Piper offline voices.
+SpeakIt reads selected text aloud on Windows. Select text in any app, press a
+hotkey, and hear it in an offline Piper voice. It lives in the tray, has one
+small settings window, and sends no data anywhere.
+
+## Install
+
+1. Download the newest `SpeakIt_<version>_x64-setup.exe` from
+   [Releases](https://github.com/nabeel-workspace/speakit/releases).
+2. Run the installer. It installs for the current user and needs no admin
+   rights.
+3. SpeakIt starts and opens Settings. Pick a voice, listen to a sample, then
+   click **Download**. The voice download is the only network use.
+
+Requires Windows 10 or 11, x64.
+
+## Use
+
+- Select text in any app, then press **Ctrl+Alt+R**. Press the hotkey again to
+  stop, or select other text and press it to switch.
+- Double-click the tray icon, use **Settings…** in the tray menu, or start
+  SpeakIt again from the desktop or Start menu to open Settings.
+- Closing Settings hides it. SpeakIt keeps running in the tray.
 
 ## Settings
 
-Open **Settings…** from the tray menu, or double-click the tray icon. The window edits:
+The window edits:
 
-- **Hotkey** — click **Record**, then press a combination with at least one modifier (`Ctrl`, `Alt`, `Shift`, `Super`). Esc cancels.
+- **Hotkey** — click **Record**, then press a combination with at least one
+  modifier (`Ctrl`, `Alt`, `Shift`, `Super`). Esc cancels.
 - **Speed** — `0.5` to `2.0`.
 - **Volume** — `0%` to `150%`.
-- **Max characters** — selections longer than this are cut at the last sentence before the limit.
-- **Voice** — pick a Piper voice, **Refresh** the list, or **Preview** the selection.
-- **Beep** — play a short tone before and after each read. On by default; turn it off for silent starts and ends.
+- **Max characters** — selections longer than this are cut at the last sentence
+  before the limit.
+- **Voice** — pick a Piper voice, **Refresh** the list, or **Preview** the
+  selection.
+- **Beep** — play a short tone before and after each read. On by default.
 
 ## Voices
 
-SpeakIt scans `%APPDATA%\SpeakIt\voices` and the installed `voices` folder. To add a
-voice, drop its `.onnx` file and matching `.onnx.json` sidecar into
-`%APPDATA%\SpeakIt\voices`, then click **Refresh**. Only files with both parts are
-listed, and each entry gets a friendly name such as `Amy (US English, medium)`.
+SpeakIt scans `%APPDATA%\SpeakIt\voices` and the installed `voices` folder. To
+add a voice by hand, drop its `.onnx` file and matching `.onnx.json` sidecar
+into `%APPDATA%\SpeakIt\voices`, then click **Refresh**. Only files with both
+parts are listed, and each entry gets a friendly name such as
+`Amy (US English, medium)`.
 
 **Preview** speaks a short sample with the current speed and volume without
 changing the saved voice. Press your normal hotkey to stop it.
 
-Saved settings are written to `%APPDATA%\SpeakIt\config.json` and apply
-immediately: a new hotkey works without a restart, speed, volume and max
-characters apply to the next read, and a new voice starts loading before the old
-one stops. If the new hotkey is already used by another app, or the new voice
-cannot be loaded, nothing is saved and the previous hotkey and voice keep
-working. Closing the window hides it; SpeakIt keeps running in the tray.
+Saved settings are written to `%APPDATA%\SpeakIt\config.json` and apply at
+once: a new hotkey works without a restart, speed, volume and max characters
+apply to the next read, and a new voice starts loading before the old one
+stops. If the new hotkey is already used by another app, or the new voice
+cannot load, nothing is saved and the previous hotkey and voice keep working.
 
-## Commands
+## Privacy
+
+- Selected text is read through the clipboard and is never logged or sent.
+- Logs hold the text length only.
+- Reads are fully offline after a voice download.
+- Settings and logs stay in `%APPDATA%\SpeakIt`.
+
+## Build from source
+
+Requirements: Rust stable, Node.js 18 or newer, Python 3.9 or newer.
 
 Run all commands from `src-tauri/`:
 
 - Format check: `cargo fmt --check`
-- Format write: `cargo fmt`
 - Lint: `cargo clippy -- -D warnings`
 - Test: `cargo test`
 - Build (debug): `cargo build`
 
-## Windows Installer (Phase 7)
+Run the app:
 
-Bundle `piper-tts` runtime dependencies and build the NSIS installer from `speakit/`:
+```sh
+npx @tauri-apps/cli@2 dev
+```
 
-1. Install Piper runtime packages into `src-tauri/piper-site`:
+## Windows installer
+
+Bundle the `piper-tts` runtime and build the NSIS installer from the repository
+root:
+
+1. Install the Piper runtime into `src-tauri/piper-site`:
    `python -m pip install --target src-tauri/piper-site piper-tts==1.8.0`
-2. Ensure `src-tauri/voices/en_US-amy-medium.onnx` and `.onnx.json` are present.
-3. Build a versioned release (bumps the version, checks the code, builds, and archives):
+2. Ensure `src-tauri/voices/en_US-amy-medium.onnx` and `.onnx.json` are
+   present.
+3. Build a versioned release:
    `powershell -ExecutionPolicy Bypass -File scripts/release.ps1`
 
-Output: `src-tauri/target/release/bundle/nsis/SpeakIt_<version>_x64-setup.exe`,
+Output:
+`src-tauri/target/release/bundle/nsis/SpeakIt_<version>_x64-setup.exe`,
 archived as `installers/SpeakIt_<version>_x64-setup.exe`.
 
 Do not build with `npx @tauri-apps/cli@2 build` alone: files created under
 `Documents\GitHub` inherit a Low integrity label, and a Low-integrity installer
 cannot write to the Medium-integrity `%TEMP%` folder. NSIS then reports
-`Error writing temporary file. Make sure your temp folder is valid.` Running the
-installer as administrator hides the problem; the script fixes it. To relabel an
-existing installer without rebuilding, pass `-SkipBuild`.
+`Error writing temporary file. Make sure your temp folder is valid.` Running
+the installer as administrator hides the problem; the script fixes it. To
+relabel an existing installer without rebuilding, pass `-SkipBuild`.
 
 ## Versions and rollback
 
@@ -67,18 +108,30 @@ Every feature release gets its own version. Run:
 `powershell -ExecutionPolicy Bypass -File scripts/release.ps1`
 
 This bumps the minor version by default (`0.1.0` → `0.2.0`), keeps
-`src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` in sync, runs fmt, clippy
-and tests, builds the installer, and archives it under `installers/`. Use
-`-Part patch` for a bug fix, `-Part major` for a breaking change, or
+`src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` in sync, runs fmt,
+clippy and tests, builds the installer, and archives it under `installers/`.
+Use `-Part patch` for a bug fix, `-Part major` for a breaking change, or
 `-Version 0.3.0` for an explicit version. An archived installer is never
 overwritten.
 
-To roll back, run the older `installers/SpeakIt_<version>_x64-setup.exe`. Tauri's
-NSIS installer allows downgrades by default (`bundle.windows.allowDowngrades` is
-`true`), so it replaces the newer install. Your settings in
-`%APPDATA%\SpeakIt\config.json` are kept. The footer of the Settings window shows
-the running version.
+To roll back, run the older `installers/SpeakIt_<version>_x64-setup.exe`.
+Tauri's NSIS installer allows downgrades by default
+(`bundle.windows.allowDowngrades` is `true`), so it replaces the newer install.
+Your settings in `%APPDATA%\SpeakIt\config.json` are kept. The footer of the
+Settings window shows the running version.
 
 ## Logs
 
 Runtime logs are written daily to `%APPDATA%\SpeakIt\logs\speakit.log.<date>`.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and open an issue before a large
+change. By taking part you agree to the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Licence
+
+The SpeakIt source is [MIT licensed](LICENSE). Bundled components, including
+the Piper runtime (GPL-3.0), keep their own licences. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="t d">
+  <title id="t">SpeakIt icon</title>
+  <desc id="d">A bold white speaker whose sound waves are lines of text, on a black rounded square.</desc>
+
+  <rect width="512" height="512" rx="116" fill="#000000"/>
+
+  <g transform="translate(-10 0)">
+    <path d="M104 204 H166 L244 140 V372 L166 308 H104 Z"
+          fill="#FFFFFF" stroke="#FFFFFF" stroke-width="28" stroke-linejoin="round"/>
+
+    <g stroke="#FFFFFF" stroke-width="34" stroke-linecap="round" fill="none">
+      <line x1="312" y1="186" x2="424" y2="186"/>
+      <line x1="312" y1="256" x2="446" y2="256"/>
+      <line x1="312" y1="326" x2="384" y2="326"/>
+    </g>
+  </g>
+</svg>

@@ -1008,8 +1008,13 @@ pub(crate) fn start_speech_runtime(
 /// Build and run the tray-only Tauri application.
 pub fn run() -> Result<(), Box<dyn Error>> {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|_app, _argv, _cwd| {
-            tracing::info!("Second instance detected; keeping existing instance active");
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            // A second launch (desktop shortcut, Start menu) opens Settings in
+            // the copy that is already running.
+            tracing::info!("Second instance detected; opening settings in the running app");
+            if let Err(err) = settings::open_window(app) {
+                tracing::error!(error = %err, "Failed to open settings window");
+            }
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -1200,9 +1205,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     "No voice installed; waiting for a voice download"
                 );
                 notify_user(app.handle(), "No voice installed — open Settings");
-                if let Err(err) = settings::open_window(app.handle()) {
-                    tracing::error!(error = %err, "Failed to open the voices window");
-                }
                 None
             };
             app.manage(Mutex::new(runtime));
@@ -1210,6 +1212,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             if let Err(err) = register_global_hotkey(app.handle(), &hotkey_str) {
                 tracing::error!(error = %err, "Failed to register global hotkey");
                 notify_user(app.handle(), "Hotkey in use: change it in Settings");
+            }
+
+            // Every launch is a user launch (no autostart), so open Settings:
+            // this shows the voice catalog on first install and works as the
+            // desktop and Start menu shortcut target.
+            if let Err(err) = settings::open_window(app.handle()) {
+                tracing::error!(error = %err, "Failed to open settings window");
             }
 
             tracing::info!("Tray icon initialized");
