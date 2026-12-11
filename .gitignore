@@ -6,3 +6,9 @@ src-tauri/piper-site/*
 !src-tauri/piper-site/.gitkeep
 installers/
 *.log
+
+# Local agent tooling (installed skills and their lockfile) stays out of the
+# public tree; keep the copy on disk.
+.agents/
+.claude/
+skills-lock.json
