@@ -10,8 +10,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.93.1
         with:
+          # Pin the toolchain so a new stable lint cannot turn main red
+          # without a code change. Bump this with the release toolchain.
           components: rustfmt, clippy
       - name: Format
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check

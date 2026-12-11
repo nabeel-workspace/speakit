@@ -285,8 +285,8 @@ impl SpeechEngine for PiperEngine {
                 first_audio_ms = Some(req_start.elapsed().as_millis() as u64);
             }
 
-            for pair in pcm_bytes.chunks_exact(2) {
-                let sample_i16 = i16::from_le_bytes([pair[0], pair[1]]);
+            for pair in pcm_bytes.as_chunks::<2>().0 {
+                let sample_i16 = i16::from_le_bytes(*pair);
                 samples.push(f32::from(sample_i16) / 32768.0);
             }
         }

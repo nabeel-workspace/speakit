@@ -118,7 +118,7 @@ where
     loop {
         match op() {
             Ok(val) => return Ok(val),
-            Err(ClipboardError::Busy(msg)) if attempt < MAX_CLIPBOARD_RETRIES => {
+            Err(ClipboardError::Busy(_)) if attempt < MAX_CLIPBOARD_RETRIES => {
                 attempt += 1;
                 tracing::debug!(attempt, "Clipboard busy, retrying");
                 sleep(CLIPBOARD_RETRY_GAP);
