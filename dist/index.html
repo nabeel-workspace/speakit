@@ -10,113 +10,141 @@
   <body>
     <main class="app">
       <header class="masthead">
-        <img class="app-icon" src="icon.svg" alt="" width="40" height="40" />
+        <img class="app-icon" src="icon.svg" alt="" width="44" height="44" />
         <div class="titles">
-          <h1>SpeakIt</h1>
+          <div class="title-row">
+            <h1>SpeakIt</h1>
+            <span id="app-version" class="version"></span>
+          </div>
           <p>Select text, press your hotkey, hear it.</p>
         </div>
+        <span
+          class="offline"
+          title="No telemetry. Reads use no network after a voice download."
+          >Offline</span
+        >
       </header>
 
       <form id="settings-form" novalidate>
-        <section class="panel">
-          <div class="panel-head">
-            <span id="hotkey-label" class="label">Hotkey</span>
-            <span class="tag">Global</span>
-          </div>
-          <div class="hotkey-row">
-            <output id="hotkey-display" class="hotkey" aria-labelledby="hotkey-label"></output>
-            <button type="button" id="record-btn" class="btn btn-small">Record</button>
-          </div>
-          <p id="hotkey-hint" class="hint">
-            Click Record, then press a combination with at least one modifier. Esc cancels.
-          </p>
-        </section>
-
-        <div class="grid">
+        <div class="scroll">
           <section class="panel">
             <div class="panel-head">
-              <label for="speed">Speed</label>
-              <output id="speed-value" for="speed">1.00×</output>
+              <span id="hotkey-label" class="label">Hotkey</span>
+              <span class="tag">Global</span>
             </div>
-            <input type="range" id="speed" min="0.5" max="2" step="0.05" value="1" />
-            <div class="scale"><span>0.5×</span><span>2.0×</span></div>
+            <div class="hotkey-row">
+              <output
+                id="hotkey-display"
+                class="hotkey"
+                aria-labelledby="hotkey-label"
+                aria-describedby="hotkey-hint"
+              ></output>
+              <button type="button" id="record-btn" class="btn">Record</button>
+            </div>
+            <p id="hotkey-hint" class="hint">
+              Click Record, then press a combination with at least one modifier. Esc
+              cancels.
+            </p>
           </section>
 
           <section class="panel">
             <div class="panel-head">
-              <label for="volume">Volume</label>
-              <output id="volume-value" for="volume">100%</output>
+              <span class="label">Reading</span>
             </div>
-            <input type="range" id="volume" min="0" max="1.5" step="0.05" value="1" />
-            <div class="scale"><span>0%</span><span>150%</span></div>
+
+            <div class="field">
+              <div class="field-head">
+                <label for="speed">Speed</label>
+                <output id="speed-value" for="speed">1.00×</output>
+              </div>
+              <input type="range" id="speed" min="0.5" max="2" step="0.05" value="1" />
+              <div class="scale" aria-hidden="true"><span>0.5×</span><span>2.0×</span></div>
+            </div>
+
+            <div class="field">
+              <div class="field-head">
+                <label for="volume">Volume</label>
+                <output id="volume-value" for="volume">100%</output>
+              </div>
+              <input type="range" id="volume" min="0" max="1.5" step="0.05" value="1" />
+              <div class="scale" aria-hidden="true"><span>0%</span><span>150%</span></div>
+            </div>
+
+            <div class="field field-inline">
+              <div class="field-label">
+                <label for="max-chars">Max characters</label>
+                <p id="max-chars-hint" class="hint">
+                  Longer selections are cut at the last sentence before the limit.
+                </p>
+              </div>
+              <input
+                type="number"
+                id="max-chars"
+                min="1"
+                step="1"
+                value="20000"
+                inputmode="numeric"
+                autocomplete="off"
+                aria-describedby="max-chars-hint max-chars-error"
+              />
+            </div>
+            <p id="max-chars-error" class="field-error" hidden></p>
+
+            <div class="divider" role="presentation"></div>
+
+            <label class="check-row" for="beep">
+              <input type="checkbox" id="beep" />
+              <span>Beep before and after reading aloud</span>
+            </label>
+          </section>
+
+          <section class="panel" id="voices-panel">
+            <div class="panel-head">
+              <span class="label">Voices</span>
+              <div class="panel-head-actions">
+                <span id="voice-summary" class="tag tag-muted">None installed</span>
+                <button type="button" id="refresh-voices" class="btn btn-ghost btn-small">
+                  Rescan
+                </button>
+              </div>
+            </div>
+
+            <p id="voices-empty" class="empty">
+              No voice installed yet. Pick a voice below, listen to a sample,
+              then download it. Reads use no network after that.
+            </p>
+
+            <ul id="catalog-list" class="catalog"></ul>
+
+            <div id="other-voices" hidden>
+              <h2 class="subhead">Other voices on this PC</h2>
+              <ul id="other-voices-list" class="catalog"></ul>
+            </div>
+
+            <details class="manual">
+              <summary>Add a voice from a file</summary>
+              <p class="hint">
+                Put the <code>.onnx</code> model and its <code>.onnx.json</code> sidecar
+                in <span id="voices-dir" class="mono">the voices folder</span>, then
+                choose Rescan.
+              </p>
+            </details>
           </section>
         </div>
 
-        <section class="panel">
-          <div class="panel-head">
-            <label for="max-chars">Max characters</label>
+        <footer class="footer">
+          <p id="status" class="status" role="status" aria-live="polite"></p>
+          <div class="footer-row">
+            <span id="dirty-indicator" class="dirty" hidden>Unsaved changes</span>
+            <div class="footer-buttons">
+              <button type="button" id="cancel-btn" class="btn">Cancel</button>
+              <button type="submit" id="save-btn" class="btn btn-primary" disabled>
+                Save changes
+              </button>
+            </div>
           </div>
-          <input
-            type="number"
-            id="max-chars"
-            min="1"
-            step="1"
-            value="20000"
-            inputmode="numeric"
-            autocomplete="off"
-          />
-          <p class="hint">Selections longer than this are cut at the last sentence before the limit.</p>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <span class="label">Feedback</span>
-            <span class="tag tag-muted">Optional</span>
-          </div>
-          <label class="check-row" for="beep">
-            <input type="checkbox" id="beep" />
-            <span>Beep before and after reading aloud</span>
-          </label>
-        </section>
-
-        <section class="panel" id="voices-panel">
-          <div class="panel-head">
-            <span class="label">Voices</span>
-            <span id="voice-summary" class="tag tag-muted">None installed</span>
-          </div>
-
-          <p id="voices-empty" class="empty">
-            No voice is installed yet. Listen to a sample, then download the voice
-            you want. Reads use no network after the download.
-          </p>
-
-          <ul id="catalog-list" class="catalog"></ul>
-
-          <h2 class="subhead">On this PC</h2>
-          <div class="voice-row">
-            <select id="voice-select"></select>
-            <button type="button" id="refresh-voices" class="btn btn-small">Refresh</button>
-          </div>
-          <div class="voice-preview-row">
-            <p id="voice-path" class="path"></p>
-            <button type="button" id="preview-voice" class="btn btn-small">Preview</button>
-          </div>
-          <p class="hint">
-            Preview speaks a sample of the selected voice with the current speed
-            and volume. Add <code>.onnx</code> and <code>.onnx.json</code> files to
-            <span id="voices-dir" class="mono">the voices folder</span>, then Refresh.
-          </p>
-        </section>
-
-        <p id="status" class="status" role="status" aria-live="polite"></p>
-
-        <footer class="actions">
-          <button type="button" id="cancel-btn" class="btn">Cancel</button>
-          <button type="submit" id="save-btn" class="btn btn-primary">Save changes</button>
         </footer>
       </form>
-
-      <p id="config-path" class="config-path"></p>
     </main>
     <script src="settings.js"></script>
   </body>

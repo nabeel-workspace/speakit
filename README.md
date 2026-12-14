@@ -4,6 +4,8 @@ SpeakIt reads selected text aloud on Windows. Select text in any app, press a
 hotkey, and hear it in an offline Piper voice. It lives in the tray, has one
 small settings window, and sends no data anywhere.
 
+<img src="docs/settings-window.png" alt="SpeakIt settings window" width="400" />
+
 ## Install
 
 1. Download the newest `SpeakIt_<version>_x64-setup.exe` from
@@ -33,20 +35,27 @@ The window edits:
 - **Volume** — `0%` to `150%`.
 - **Max characters** — selections longer than this are cut at the last sentence
   before the limit.
-- **Voice** — pick a Piper voice, **Refresh** the list, or **Preview** the
-  selection.
+- **Voices** — pick a catalog voice or any voice already on this PC, **Rescan**
+  to pick up files added by hand, or **Preview** a voice before using it.
 - **Beep** — play a short tone before and after each read. On by default.
+
+Changes stay unsaved until you click **Save changes** (or press `Ctrl+S`).
+**Cancel** or `Esc` closes the window and discards them. Switching or
+previewing a voice does not reset unsaved edits.
 
 ## Voices
 
 SpeakIt scans `%APPDATA%\SpeakIt\voices` and the installed `voices` folder. To
 add a voice by hand, drop its `.onnx` file and matching `.onnx.json` sidecar
-into `%APPDATA%\SpeakIt\voices`, then click **Refresh**. Only files with both
+into `%APPDATA%\SpeakIt\voices`, then click **Rescan**. Only files with both
 parts are listed, and each entry gets a friendly name such as
 `Amy (US English, medium)`.
 
-**Preview** speaks a short sample with the current speed and volume without
-changing the saved voice. Press your normal hotkey to stop it.
+Catalog voices that are not installed offer **Download** and, when one exists,
+a hosted **Sample**. Installed voices, including ones added by hand, show
+**Preview** and **Use**. **Preview** speaks a short sample with the current
+speed and volume without changing the saved voice; press your normal hotkey to
+stop it. **Use** switches the voice at once.
 
 Saved settings are written to `%APPDATA%\SpeakIt\config.json` and apply at
 once: a new hotkey works without a restart, speed, volume and max characters
@@ -117,8 +126,9 @@ overwritten.
 To roll back, run the older `installers/SpeakIt_<version>_x64-setup.exe`.
 Tauri's NSIS installer allows downgrades by default
 (`bundle.windows.allowDowngrades` is `true`), so it replaces the newer install.
-Your settings in `%APPDATA%\SpeakIt\config.json` are kept. The footer of the
-Settings window shows the running version.
+Your settings in `%APPDATA%\SpeakIt\config.json` are kept. The masthead of the
+Settings window shows the running version, and hovering over it shows the
+config path.
 
 ## Logs
 
