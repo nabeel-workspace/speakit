@@ -1,6 +1,6 @@
 use crate::app::{register_global_hotkey, SpeechRuntime};
 use crate::catalog::{CatalogVoice, VoiceCatalog};
-use crate::config::{self, Config};
+use crate::config::{self, Config, Theme};
 use crate::platform;
 use crate::speech::LiveSettings;
 use crate::voices::{self, VoiceInfo};
@@ -15,6 +15,18 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 const SETTINGS_WINDOW_LABEL: &str = "settings";
 const VOICE_REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Project links the About view may open.
+///
+/// Keep these exact strings in sync with `dist/index.html`; `open_link`
+/// refuses anything that is not here or in the shipped catalog.
+const PROJECT_LINKS: [&str; 5] = [
+    "https://github.com/nabeel-workspace/speakit",
+    "https://github.com/nabeel-workspace/speakit/issues/new/choose",
+    "https://github.com/nabeel-workspace/speakit/blob/main/LICENSE",
+    "https://github.com/nabeel-workspace/speakit/blob/main/THIRD_PARTY_NOTICES.md",
+    "https://github.com/nabeel-workspace/speakit/blob/main/SECURITY.md",
+];
 
 /// Shared, mutable application settings used by the window and the speech worker.
 pub struct AppSettings {
@@ -38,6 +50,7 @@ pub struct SettingsView {
     pub volume: f64,
     pub max_chars: usize,
     pub beep: bool,
+    pub theme: String,
     pub voice_model_path: String,
     pub voices: Vec<VoiceInfo>,
     pub catalog: Vec<CatalogVoice>,
@@ -60,6 +73,7 @@ impl SettingsView {
             volume: config.volume,
             max_chars: config.max_chars,
             beep: config.beep,
+            theme: config.theme.as_str().to_string(),
             voice_model_path: config.voice_model_path.clone(),
             voices,
             catalog,
@@ -86,6 +100,7 @@ pub struct SettingsInput {
     pub volume: f64,
     pub max_chars: usize,
     pub beep: bool,
+    pub theme: String,
     pub voice_model_path: String,
 }
 
@@ -97,6 +112,7 @@ pub struct ValidatedSettings {
     pub volume: f64,
     pub max_chars: usize,
     pub beep: bool,
+    pub theme: Theme,
     pub voice_model_path: String,
 }
 
@@ -135,6 +151,9 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
         return Err("Max characters must be at least 1.".to_string());
     }
 
+    let theme = Theme::parse(&input.theme)
+        .ok_or_else(|| "Theme must be system, light or dark.".to_string())?;
+
     let voice_path = input.voice_model_path.trim();
     if voice_path.is_empty() {
         return Err("Choose a voice.".to_string());
@@ -148,6 +167,7 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
         volume: input.volume,
         max_chars: input.max_chars,
         beep: input.beep,
+        theme,
         voice_model_path: voice_path.to_string_lossy().into_owned(),
     })
 }
@@ -191,7 +211,7 @@ pub fn open_window(app: &AppHandle) -> Result<(), String> {
         WebviewUrl::App("index.html".into()),
     )
     .title("SpeakIt Settings")
-    .inner_size(560.0, 780.0)
+    .inner_size(720.0, 800.0)
     .resizable(false)
     .center()
     .build()
@@ -265,20 +285,25 @@ pub async fn preview_voice(
         .map_err(|err| format!("Preview task failed: {err}"))?
 }
 
-/// Open a catalog licence or source link in the default browser.
+/// Open a project or catalog link in the default browser.
 ///
-/// Only URLs that appear in the shipped catalog are allowed, so the window
-/// cannot ask the app to open an arbitrary address.
+/// Only the fixed About links and URLs that appear in the shipped catalog
+/// are allowed, so the window cannot ask the app to open an arbitrary
+/// address.
 #[tauri::command]
 pub fn open_link(state: State<'_, AppSettings>, url: String) -> Result<(), String> {
-    let allowed =
-        state.catalog.entries().iter().any(|entry| {
-            entry.homepage == url || entry.license_url.as_deref() == Some(url.as_str())
-        });
-    if !allowed {
-        return Err("That link is not part of the voice catalog.".to_string());
+    if !is_allowed_link(&state.catalog, &url) {
+        return Err("That link is not part of SpeakIt.".to_string());
     }
     platform::open_url(&url)
+}
+
+fn is_allowed_link(catalog: &VoiceCatalog, url: &str) -> bool {
+    PROJECT_LINKS.contains(&url)
+        || catalog
+            .entries()
+            .iter()
+            .any(|entry| entry.homepage == url || entry.license_url.as_deref() == Some(url))
 }
 
 /// Make an installed voice the saved voice, without a restart.
@@ -425,6 +450,7 @@ pub fn save_settings(
     updated.volume = validated.volume;
     updated.max_chars = validated.max_chars;
     updated.beep = validated.beep;
+    updated.theme = validated.theme;
     updated.voice_model_path = validated.voice_model_path;
 
     if let Err(err) = config::save_to_path(&state.config_path, &updated) {
@@ -473,6 +499,7 @@ pub fn save_settings(
         volume = updated.volume,
         max_chars = updated.max_chars,
         beep = updated.beep,
+        theme = updated.theme.as_str(),
         voice = %updated.voice_model_path,
         "Settings saved"
     );
@@ -555,6 +582,7 @@ mod tests {
             volume,
             max_chars,
             beep: true,
+            theme: "system".to_string(),
             voice_model_path: test_voice().to_string_lossy().into_owned(),
         }
     }
@@ -568,10 +596,36 @@ mod tests {
         assert_eq!(validated.volume, 1.0);
         assert_eq!(validated.max_chars, 20_000);
         assert!(validated.beep);
+        assert_eq!(validated.theme, Theme::System);
         assert_eq!(
             validated.voice_model_path,
             test_voice().display().to_string()
         );
+    }
+
+    #[test]
+    fn accepts_each_theme_and_rejects_unknown_ones() {
+        for (raw, expected) in [
+            ("system", Theme::System),
+            ("Light", Theme::Light),
+            (" dark ", Theme::Dark),
+        ] {
+            let mut settings = input("Ctrl+Alt+R", 1.0, 1.0, 100);
+            settings.theme = raw.to_string();
+            assert_eq!(
+                validate_input(&settings).expect("valid theme").theme,
+                expected
+            );
+        }
+
+        for raw in ["", "sepia", "auto"] {
+            let mut settings = input("Ctrl+Alt+R", 1.0, 1.0, 100);
+            settings.theme = raw.to_string();
+            assert!(
+                validate_input(&settings).is_err(),
+                "'{raw}' should be rejected"
+            );
+        }
     }
 
     #[test]
@@ -639,5 +693,23 @@ mod tests {
         std::fs::write(&no_sidecar, b"model").expect("write model");
         settings.voice_model_path = no_sidecar.display().to_string();
         assert!(validate_input(&settings).is_err());
+    }
+
+    #[test]
+    fn allows_only_project_and_catalog_links() {
+        let catalog = VoiceCatalog::default();
+
+        for url in PROJECT_LINKS {
+            assert!(is_allowed_link(&catalog, url), "{url} should be allowed");
+        }
+
+        for url in [
+            "https://example.com",
+            "https://github.com/nabeel-workspace/speakit/issues",
+            "https://github.com/nabeel-workspace/speakit/releases",
+            "",
+        ] {
+            assert!(!is_allowed_link(&catalog, url), "{url} should be rejected");
+        }
     }
 }

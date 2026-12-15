@@ -4,7 +4,27 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="SpeakIt settings: offline text-to-speech for Windows."
+    />
     <title>SpeakIt Settings</title>
+    <script>
+      // Paint the saved theme before the first frame so dark mode never flashes white.
+      (() => {
+        let stored = null;
+        try {
+          stored = localStorage.getItem("speakit-theme");
+        } catch {
+          stored = null;
+        }
+        const dark =
+          stored === "dark" ||
+          (stored !== "light" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
     <link rel="stylesheet" href="settings.css" />
   </head>
   <body>
@@ -25,126 +45,319 @@
         >
       </header>
 
-      <form id="settings-form" novalidate>
-        <div class="scroll">
-          <section class="panel">
-            <div class="panel-head">
-              <span id="hotkey-label" class="label">Hotkey</span>
-              <span class="tag">Global</span>
-            </div>
-            <div class="hotkey-row">
-              <output
-                id="hotkey-display"
-                class="hotkey"
-                aria-labelledby="hotkey-label"
-                aria-describedby="hotkey-hint"
-              ></output>
-              <button type="button" id="record-btn" class="btn">Record</button>
-            </div>
-            <p id="hotkey-hint" class="hint">
-              Click Record, then press a combination with at least one modifier. Esc
-              cancels.
-            </p>
-          </section>
+      <div class="workspace">
+        <nav class="sidebar" aria-label="Settings sections">
+          <button type="button" class="nav-item" data-page="hotkey" aria-current="page">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
+              <path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M6.5 14h.01M17 14h.01M9.5 14h5" />
+            </svg>
+            <span>Hotkey</span>
+          </button>
+          <button type="button" class="nav-item" data-page="reading">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+              <circle cx="9" cy="7" r="2.1" />
+              <circle cx="15" cy="12" r="2.1" />
+              <circle cx="8" cy="17" r="2.1" />
+            </svg>
+            <span>Reading</span>
+          </button>
+          <button type="button" class="nav-item" data-page="voices">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M11 5 6 9H3v6h3l5 4z" />
+              <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />
+            </svg>
+            <span>Voices</span>
+          </button>
+          <button type="button" class="nav-item" data-page="appearance">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4" />
+            </svg>
+            <span>Appearance</span>
+          </button>
+          <button type="button" class="nav-item" data-page="about">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 11v5.5M12 7.8h.01" />
+            </svg>
+            <span>About</span>
+          </button>
 
-          <section class="panel">
-            <div class="panel-head">
-              <span class="label">Reading</span>
-            </div>
+          <p class="sidebar-note">Reads stay offline.<br />No telemetry, ever.</p>
+        </nav>
 
-            <div class="field">
-              <div class="field-head">
-                <label for="speed">Speed</label>
-                <output id="speed-value" for="speed">1.00×</output>
+        <form id="settings-form" novalidate>
+          <div class="views">
+            <section class="view" id="view-hotkey" aria-labelledby="hotkey-heading">
+              <div class="view-head">
+                <div>
+                  <h2 id="hotkey-heading">Hotkey</h2>
+                  <p>One shortcut works in every app.</p>
+                </div>
+                <span class="tag">Global</span>
               </div>
-              <input type="range" id="speed" min="0.5" max="2" step="0.05" value="1" />
-              <div class="scale" aria-hidden="true"><span>0.5×</span><span>2.0×</span></div>
-            </div>
 
-            <div class="field">
-              <div class="field-head">
-                <label for="volume">Volume</label>
-                <output id="volume-value" for="volume">100%</output>
-              </div>
-              <input type="range" id="volume" min="0" max="1.5" step="0.05" value="1" />
-              <div class="scale" aria-hidden="true"><span>0%</span><span>150%</span></div>
-            </div>
-
-            <div class="field field-inline">
-              <div class="field-label">
-                <label for="max-chars">Max characters</label>
-                <p id="max-chars-hint" class="hint">
-                  Longer selections are cut at the last sentence before the limit.
+              <section class="panel">
+                <div class="hotkey-row">
+                  <output
+                    id="hotkey-display"
+                    class="hotkey"
+                    aria-labelledby="hotkey-heading"
+                    aria-describedby="hotkey-hint"
+                  ></output>
+                  <button type="button" id="record-btn" class="btn">Record</button>
+                </div>
+                <p id="hotkey-hint" class="hint">
+                  Click Record, then press a combination with at least one modifier. Esc
+                  cancels.
                 </p>
+              </section>
+
+              <section class="panel">
+                <h3 class="panel-title">How a read works</h3>
+                <ol class="steps">
+                  <li>Select text in any app.</li>
+                  <li>Press your hotkey.</li>
+                  <li>Press it again to stop, or select other text and press it to switch.</li>
+                </ol>
+              </section>
+            </section>
+
+            <section class="view" id="view-reading" aria-labelledby="reading-heading" hidden>
+              <div class="view-head">
+                <div>
+                  <h2 id="reading-heading">Reading</h2>
+                  <p>Speed, volume and how much text is read.</p>
+                </div>
               </div>
-              <input
-                type="number"
-                id="max-chars"
-                min="1"
-                step="1"
-                value="20000"
-                inputmode="numeric"
-                autocomplete="off"
-                aria-describedby="max-chars-hint max-chars-error"
-              />
-            </div>
-            <p id="max-chars-error" class="field-error" hidden></p>
 
-            <div class="divider" role="presentation"></div>
+              <section class="panel">
+                <div class="field">
+                  <div class="field-head">
+                    <label for="speed">Speed</label>
+                    <output id="speed-value" for="speed">1.00×</output>
+                  </div>
+                  <input type="range" id="speed" min="0.5" max="2" step="0.05" value="1" />
+                  <div class="scale" aria-hidden="true"><span>0.5×</span><span>2.0×</span></div>
+                </div>
 
-            <label class="check-row" for="beep">
-              <input type="checkbox" id="beep" />
-              <span>Beep before and after reading aloud</span>
-            </label>
-          </section>
+                <div class="field">
+                  <div class="field-head">
+                    <label for="volume">Volume</label>
+                    <output id="volume-value" for="volume">100%</output>
+                  </div>
+                  <input type="range" id="volume" min="0" max="1.5" step="0.05" value="1" />
+                  <div class="scale" aria-hidden="true"><span>0%</span><span>150%</span></div>
+                </div>
 
-          <section class="panel" id="voices-panel">
-            <div class="panel-head">
-              <span class="label">Voices</span>
-              <div class="panel-head-actions">
-                <span id="voice-summary" class="tag tag-muted">None installed</span>
-                <button type="button" id="refresh-voices" class="btn btn-ghost btn-small">
-                  Rescan
+                <div class="field field-inline">
+                  <div class="field-label">
+                    <label for="max-chars">Max characters</label>
+                    <p id="max-chars-hint" class="hint">
+                      Longer selections are cut at the last sentence before the limit.
+                    </p>
+                  </div>
+                  <input
+                    type="number"
+                    id="max-chars"
+                    min="1"
+                    step="1"
+                    value="20000"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    aria-describedby="max-chars-hint max-chars-error"
+                  />
+                </div>
+                <p id="max-chars-error" class="field-error" hidden></p>
+
+                <div class="divider" role="presentation"></div>
+
+                <label class="check-row" for="beep">
+                  <input type="checkbox" id="beep" />
+                  <span>Beep before and after reading aloud</span>
+                </label>
+              </section>
+            </section>
+
+            <section class="view" id="view-voices" aria-labelledby="voices-heading" hidden>
+              <div class="view-head">
+                <div>
+                  <h2 id="voices-heading">Voices</h2>
+                  <p>Installed voices work offline.</p>
+                </div>
+                <div class="view-actions">
+                  <span id="voice-summary" class="tag tag-muted">None installed</span>
+                  <button type="button" id="refresh-voices" class="btn btn-small">
+                    Rescan
+                  </button>
+                </div>
+              </div>
+
+              <section class="panel">
+                <p id="voices-empty" class="empty">
+                  No voice installed yet. Pick a voice below, listen to a sample,
+                  then download it. Reads use no network after that.
+                </p>
+
+                <ul id="catalog-list" class="catalog"></ul>
+
+                <div id="other-voices" hidden>
+                  <h3 class="subhead">Other voices on this PC</h3>
+                  <ul id="other-voices-list" class="catalog"></ul>
+                </div>
+
+                <details class="manual">
+                  <summary>Add a voice from a file</summary>
+                  <p class="hint">
+                    Put the <code>.onnx</code> model and its <code>.onnx.json</code> sidecar
+                    in <span id="voices-dir" class="mono">the voices folder</span>, then
+                    choose Rescan.
+                  </p>
+                </details>
+              </section>
+            </section>
+
+            <section class="view" id="view-appearance" aria-labelledby="appearance-heading" hidden>
+              <div class="view-head">
+                <div>
+                  <h2 id="appearance-heading">Appearance</h2>
+                  <p>Pick how the window looks. It changes as you choose.</p>
+                </div>
+              </div>
+
+              <section class="panel">
+                <fieldset class="theme-group">
+                  <legend class="panel-title">Theme</legend>
+                  <p class="hint">
+                    System follows the Windows app theme and switches with it.
+                  </p>
+
+                  <div class="theme-options">
+                    <label class="theme-option">
+                      <input type="radio" name="theme" value="system" checked />
+                      <span class="theme-swatch theme-swatch-system" aria-hidden="true"></span>
+                      <span class="theme-text">
+                        <strong>System</strong>
+                        <span class="hint">Match Windows</span>
+                      </span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="theme" value="light" />
+                      <span class="theme-swatch theme-swatch-light" aria-hidden="true"></span>
+                      <span class="theme-text">
+                        <strong>Light</strong>
+                        <span class="hint">Always light</span>
+                      </span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="theme" value="dark" />
+                      <span class="theme-swatch theme-swatch-dark" aria-hidden="true"></span>
+                      <span class="theme-text">
+                        <strong>Dark</strong>
+                        <span class="hint">Always dark</span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+              </section>
+            </section>
+
+            <section class="view" id="view-about" aria-labelledby="about-heading" hidden>
+              <div class="view-head">
+                <div>
+                  <h2 id="about-heading">About</h2>
+                  <p>Version, privacy and project links.</p>
+                </div>
+              </div>
+
+              <section class="panel">
+                <div class="about-hero">
+                  <img class="app-icon small" src="icon.svg" alt="" width="40" height="40" />
+                  <div class="about-titles">
+                    <h3>SpeakIt</h3>
+                    <p class="hint">Tray-only text-to-speech for Windows.</p>
+                  </div>
+                  <span id="about-version" class="tag">v0.0.0</span>
+                </div>
+
+                <div class="divider" role="presentation"></div>
+
+                <h3 class="panel-title">Privacy</h3>
+                <p class="privacy-note">
+                  Selected text is read through the clipboard and is never logged
+                  or sent. Reads stay offline after a voice download, and the voice
+                  catalog is the only network use.
+                </p>
+
+                <div class="divider" role="presentation"></div>
+
+                <h3 class="panel-title">Files</h3>
+                <dl class="paths">
+                  <div>
+                    <dt>Settings</dt>
+                    <dd id="config-path" class="mono">%APPDATA%\SpeakIt\config.json</dd>
+                  </div>
+                  <div>
+                    <dt>Voices</dt>
+                    <dd id="voices-path" class="mono">%APPDATA%\SpeakIt\voices</dd>
+                  </div>
+                </dl>
+              </section>
+
+              <section class="panel">
+                <h3 class="panel-title">Links</h3>
+                <div class="link-list">
+                  <button type="button" class="link-row" data-link="source">
+                    <span>Source code</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M7 17 17 7M9 7h8v8" />
+                    </svg>
+                  </button>
+                  <button type="button" class="link-row" data-link="issues">
+                    <span>Report an issue</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M7 17 17 7M9 7h8v8" />
+                    </svg>
+                  </button>
+                  <button type="button" class="link-row" data-link="license">
+                    <span>Licence (MIT)</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M7 17 17 7M9 7h8v8" />
+                    </svg>
+                  </button>
+                  <button type="button" class="link-row" data-link="notices">
+                    <span>Third-party notices</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M7 17 17 7M9 7h8v8" />
+                    </svg>
+                  </button>
+                  <button type="button" class="link-row" data-link="security">
+                    <span>Security policy</span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="M7 17 17 7M9 7h8v8" />
+                    </svg>
+                  </button>
+                </div>
+              </section>
+            </section>
+          </div>
+
+          <footer class="footer">
+            <p id="status" class="status" role="status" aria-live="polite"></p>
+            <div class="footer-row">
+              <span id="dirty-indicator" class="dirty" hidden>Unsaved changes</span>
+              <div class="footer-buttons">
+                <button type="button" id="cancel-btn" class="btn">Cancel</button>
+                <button type="submit" id="save-btn" class="btn btn-primary" disabled>
+                  Save changes
                 </button>
               </div>
             </div>
-
-            <p id="voices-empty" class="empty">
-              No voice installed yet. Pick a voice below, listen to a sample,
-              then download it. Reads use no network after that.
-            </p>
-
-            <ul id="catalog-list" class="catalog"></ul>
-
-            <div id="other-voices" hidden>
-              <h2 class="subhead">Other voices on this PC</h2>
-              <ul id="other-voices-list" class="catalog"></ul>
-            </div>
-
-            <details class="manual">
-              <summary>Add a voice from a file</summary>
-              <p class="hint">
-                Put the <code>.onnx</code> model and its <code>.onnx.json</code> sidecar
-                in <span id="voices-dir" class="mono">the voices folder</span>, then
-                choose Rescan.
-              </p>
-            </details>
-          </section>
-        </div>
-
-        <footer class="footer">
-          <p id="status" class="status" role="status" aria-live="polite"></p>
-          <div class="footer-row">
-            <span id="dirty-indicator" class="dirty" hidden>Unsaved changes</span>
-            <div class="footer-buttons">
-              <button type="button" id="cancel-btn" class="btn">Cancel</button>
-              <button type="submit" id="save-btn" class="btn btn-primary" disabled>
-                Save changes
-              </button>
-            </div>
-          </div>
-        </footer>
-      </form>
+          </footer>
+        </form>
+      </div>
     </main>
     <script src="settings.js"></script>
   </body>

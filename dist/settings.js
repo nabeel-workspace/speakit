@@ -21,7 +21,6 @@
     otherVoices: $("other-voices"),
     otherVoicesList: $("other-voices-list"),
     voicesEmpty: $("voices-empty"),
-    voicesPanel: $("voices-panel"),
     voiceSummary: $("voice-summary"),
     refreshVoicesBtn: $("refresh-voices"),
     voicesDir: $("voices-dir"),
@@ -29,10 +28,30 @@
     saveBtn: $("save-btn"),
     cancelBtn: $("cancel-btn"),
     dirtyIndicator: $("dirty-indicator"),
+    aboutVersion: $("about-version"),
+    configPath: $("config-path"),
+    voicesPath: $("voices-path"),
+    themeInputs: [...document.querySelectorAll('input[name="theme"]')],
+    pages: [...document.querySelectorAll(".view")],
+    views: document.querySelector(".views"),
+    navItems: [...document.querySelectorAll(".nav-item")],
+  };
+
+  const ABOUT_LINKS = {
+    source: "https://github.com/nabeel-workspace/speakit",
+    issues: "https://github.com/nabeel-workspace/speakit/issues/new/choose",
+    license: "https://github.com/nabeel-workspace/speakit/blob/main/LICENSE",
+    notices:
+      "https://github.com/nabeel-workspace/speakit/blob/main/THIRD_PARTY_NOTICES.md",
+    security: "https://github.com/nabeel-workspace/speakit/blob/main/SECURITY.md",
   };
 
   const DEFAULT_HINT =
     "Click Record, then press a combination with at least one modifier. Esc cancels.";
+  const MAX_CHARS_MESSAGE =
+    "Max characters must be a whole number of 1 or more.";
+  const THEME_KEY = "speakit-theme";
+  const themeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
   const NAMED_KEYS = {
     Space: "Space",
@@ -87,6 +106,8 @@
   let sampleBusy = false;
   let currentHotkey = "Ctrl+Alt+R";
   let currentVoicePath = "";
+  let savedTheme = "system";
+  let currentTheme = "system";
   let catalog = [];
   let installedVoices = [];
   let downloads = new Map();
@@ -94,7 +115,7 @@
   let previewPath = "";
   let maxCharsTouched = false;
   const cancelRequested = new Set();
-  let didInitialFocus = false;
+  let didInitialView = false;
 
   const formatSpeed = (value) => `${Number(value).toFixed(2)}×`;
   const formatVolume = (value) => `${Math.round(Number(value) * 100)}%`;
@@ -126,6 +147,65 @@
     els.status.className = kind ? `status ${kind}` : "status";
   }
 
+  function resolveTheme(theme) {
+    if (theme === "light" || theme === "dark") return theme;
+    return themeQuery.matches ? "dark" : "light";
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = resolveTheme(theme);
+  }
+
+  function rememberTheme(theme) {
+    // The head script reads this before the first paint, so a dark window never
+    // flashes white while `get_settings` is still in flight.
+    try {
+      if (theme === "system") localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // The window still works without the pre-paint hint.
+    }
+  }
+
+  function markThemeChoice() {
+    for (const input of els.themeInputs) {
+      const option = input.closest(".theme-option");
+      if (option) option.dataset.checked = input.checked ? "true" : "false";
+    }
+  }
+
+  function renderTheme(theme) {
+    const choice =
+      theme === "light" || theme === "dark" || theme === "system"
+        ? theme
+        : "system";
+    savedTheme = choice;
+    currentTheme = choice;
+    for (const input of els.themeInputs) {
+      input.checked = input.value === choice;
+    }
+    markThemeChoice();
+    applyTheme(choice);
+    rememberTheme(choice);
+  }
+
+  function showPage(page) {
+    if (!els.pages.some((view) => view.id === `view-${page}`)) return;
+
+    for (const view of els.pages) {
+      view.hidden = view.id !== `view-${page}`;
+    }
+    for (const item of els.navItems) {
+      if (item.dataset.page === page) {
+        item.setAttribute("aria-current", "page");
+      } else {
+        item.removeAttribute("aria-current");
+      }
+    }
+
+    els.views.scrollTop = 0;
+  }
+
   function maxCharsValue() {
     const raw = els.maxChars.value.trim();
     if (!/^\d+$/.test(raw)) return null;
@@ -137,11 +217,24 @@
     const raw = els.maxChars.value.trim();
     const valid = maxCharsValue() !== null;
     els.maxChars.setAttribute("aria-invalid", valid ? "false" : "true");
+
+    const readingNav = els.navItems.find(
+      (item) => item.dataset.page === "reading",
+    );
+    if (readingNav) readingNav.dataset.invalid = valid ? "false" : "true";
+
     const show = !valid && (force || maxCharsTouched || raw.length > 0);
     els.maxCharsError.hidden = !show;
     els.maxCharsError.textContent = show
       ? "Enter a whole number of 1 or more."
       : "";
+
+    if (show) {
+      setStatus(MAX_CHARS_MESSAGE, "error");
+    } else if (els.status.textContent === MAX_CHARS_MESSAGE) {
+      setStatus("");
+    }
+
     return valid;
   }
 
@@ -421,7 +514,7 @@
   }
 
   async function openLink(url) {
-    if (!invoke) return;
+    if (!invoke || !url) return;
     try {
       await invoke("open_link", { url });
     } catch (err) {
@@ -572,12 +665,18 @@
     els.volume.value = String(view.volume);
     els.maxChars.value = String(view.maxChars);
     els.beep.checked = Boolean(view.beep);
+    renderTheme(view.theme);
     els.speedValue.textContent = formatSpeed(view.speed);
     els.volumeValue.textContent = formatVolume(view.volume);
     els.appVersion.textContent = view.version ? `v${view.version}` : "";
     els.appVersion.title = view.configPath
       ? `Config: ${view.configPath}`
       : "";
+    els.aboutVersion.textContent = view.version ? `v${view.version}` : "v0.0.0";
+    els.configPath.textContent = view.configPath || "Unavailable";
+    els.configPath.title = view.configPath || "";
+    els.voicesPath.textContent = view.voicesDir || "Unavailable";
+    els.voicesPath.title = view.voicesDir || "";
     catalog = Array.isArray(view.catalog) ? view.catalog : [];
     installedVoices = Array.isArray(view.voices) ? view.voices : [];
     els.voicesDir.textContent = view.voicesDir || "the voices folder";
@@ -595,6 +694,13 @@
     syncActions();
   }
 
+  function hasUsableVoice(view) {
+    return (
+      Boolean(view.voiceModelPath) &&
+      installedVoices.some((voice) => samePath(voice.path, view.voiceModelPath))
+    );
+  }
+
   async function load() {
     if (!invoke) {
       setStatus("This window must be opened from the SpeakIt tray icon.", "error");
@@ -606,25 +712,9 @@
       const view = await invoke("get_settings");
       renderView(view);
 
-      const usable =
-        view.voiceModelPath &&
-        installedVoices.some((voice) =>
-          samePath(voice.path, view.voiceModelPath),
-        );
-      const scroll = els.form.querySelector(".scroll");
-
-      if (!usable) {
-        // First run: make the voice choice the first thing in the window.
-        if (scroll.firstElementChild !== els.voicesPanel) {
-          scroll.prepend(els.voicesPanel);
-        }
-      } else if (scroll.lastElementChild !== els.voicesPanel) {
-        scroll.append(els.voicesPanel);
-      }
-
-      if (!didInitialFocus) {
-        didInitialFocus = true;
-        scroll.scrollTop = 0;
+      if (!didInitialView) {
+        didInitialView = true;
+        showPage(hasUsableVoice(view) ? "hotkey" : "voices");
       }
     } catch (err) {
       setStatus(errorText(err), "error");
@@ -700,12 +790,32 @@
 
   async function closeWindow() {
     if (recording) stopRecording();
+    // Drop an unsaved theme preview; the next open reads the saved value.
+    if (currentTheme !== savedTheme) {
+      currentTheme = savedTheme;
+      for (const input of els.themeInputs) {
+        input.checked = input.value === savedTheme;
+      }
+      markThemeChoice();
+      applyTheme(savedTheme);
+    }
     if (!invoke) return;
     try {
       await invoke("close_settings");
     } catch (err) {
       setStatus(errorText(err), "error");
     }
+  }
+
+  for (const item of els.navItems) {
+    item.addEventListener("click", () => {
+      if (recording) stopRecording();
+      showPage(item.dataset.page);
+    });
+  }
+
+  for (const button of document.querySelectorAll("[data-link]")) {
+    button.addEventListener("click", () => openLink(ABOUT_LINKS[button.dataset.link]));
   }
 
   els.recordBtn.addEventListener("click", () => {
@@ -786,6 +896,21 @@
     setDirty(true);
   });
 
+  for (const input of els.themeInputs) {
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      currentTheme = input.value;
+      markThemeChoice();
+      applyTheme(currentTheme);
+      setStatus("");
+      setDirty(true);
+    });
+  }
+
+  themeQuery.addEventListener("change", () => {
+    if (currentTheme === "system") applyTheme("system");
+  });
+
   els.refreshVoicesBtn.addEventListener("click", rescan);
 
   els.form.addEventListener("submit", async (event) => {
@@ -796,13 +921,15 @@
     const maxChars = maxCharsValue();
     if (maxChars === null) {
       maxCharsTouched = true;
+      showPage("reading");
       validateMaxChars(true);
-      setStatus("Max characters must be a whole number of 1 or more.", "error");
+      setStatus(MAX_CHARS_MESSAGE, "error");
       els.maxChars.focus();
       return;
     }
 
     if (!currentVoicePath) {
+      showPage("voices");
       setStatus("Choose a voice before saving.", "error");
       return;
     }
@@ -819,6 +946,7 @@
           volume: Number(els.volume.value),
           maxChars,
           beep: els.beep.checked,
+          theme: currentTheme,
           voiceModelPath: currentVoicePath,
         },
       });

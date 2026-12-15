@@ -27,21 +27,25 @@ Requires Windows 10 or 11, x64.
 
 ## Settings
 
-The window edits:
+The window has a sidebar with four views:
 
 - **Hotkey** — click **Record**, then press a combination with at least one
   modifier (`Ctrl`, `Alt`, `Shift`, `Super`). Esc cancels.
-- **Speed** — `0.5` to `2.0`.
-- **Volume** — `0%` to `150%`.
-- **Max characters** — selections longer than this are cut at the last sentence
-  before the limit.
+- **Reading** — speed from `0.5` to `2.0`, volume from `0%` to `150%`, the max
+  character limit (longer selections are cut at the last sentence before the
+  limit), and the beep before and after each read.
 - **Voices** — pick a catalog voice or any voice already on this PC, **Rescan**
   to pick up files added by hand, or **Preview** a voice before using it.
-- **Beep** — play a short tone before and after each read. On by default.
+- **Appearance** — **System** follows the Windows app theme, or pin **Light** or
+  **Dark**. The window changes as you pick; **Save** keeps it.
+- **About** — the version, a privacy note, the config and voices paths, and
+  links to the source, issue tracker, licence, third-party notices and security
+  policy.
 
 Changes stay unsaved until you click **Save changes** (or press `Ctrl+S`).
-**Cancel** or `Esc` closes the window and discards them. Switching or
-previewing a voice does not reset unsaved edits.
+**Cancel** or `Esc` closes the window and discards them. Switching views or
+previewing a voice does not reset unsaved edits, and the footer stays visible on
+every view.
 
 ## Voices
 

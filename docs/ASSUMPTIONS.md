@@ -264,3 +264,20 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Installer size (measured 2026-12-15):** 0.7.0 is **35,587,449 B** (33.94 MiB), under the 40 MiB gate. SHA-256 `FF888264071E42B029F049EC944FA0FCB5945CB6ABA3661C63CFFF0F91AB19DC`.
 
 
+
+### Sidebar and About view (2026-12-15)
+
+- **Window size:** 720 x 800, fixed. The sidebar needs room, and 720 x 800 keeps every view inside the window at 100 % scaling, so nothing scrolls except long voice lists. This replaces the 560 x 780 size from Phase 12.
+- **Sidebar, not anchor links.** Hotkey, Reading, Voices and About are separate views in one form. One form keeps a single dirty flag and one Save, so switching views never drops unsaved edits. The footer sits outside the views, so status, unsaved state, Cancel and Save are always visible.
+- **No deep links.** A view is a DOM switch, not a route, so the window never needs a URL or a history stack. The first view is chosen once per window: Voices when no usable voice is installed, Hotkey otherwise.
+- **Invalid fields are visible from any view.** An invalid max-chars value marks the Reading nav item with a dot and repeats the message in the footer, so Save being disabled is never a dead end.
+- **About links:** `open_link` now accepts the five fixed project URLs (source, new issue, LICENSE, THIRD_PARTY_NOTICES.md, SECURITY.md) plus the catalog `license_url` and `homepage` values. `PROJECT_LINKS` in `settings.rs` is the only source, and `is_allowed_link` is unit-tested. Still https-only, still no shell or opener plugin.
+- **About content:** version, a privacy note, the project links, and the config and voices paths. The paths are read-only text; there is still no file picker and no "open folder" command.
+- **Accessibility:** the active nav item carries `aria-current="page"`, nav items are real buttons with visible focus rings, and disabled buttons keep 4.5:1 contrast instead of using opacity. Lighthouse accessibility is 100 on the About view.
+### Theme selection (2026-12-15)
+
+- **Theme is stored, not derived.** `config.json` keeps `theme` as `system`, `light` or `dark`, defaulting to `system`. A missing field keeps the default with no warning, so older config files need no migration; an unknown value warns and falls back to `system`.
+- **Preview now, persist on Save.** Picking a theme repaints the window immediately so the choice can be judged, but only Save writes it. Cancel and the close button put the saved theme back, which keeps the one-form, one-Save model of every other field.
+- **Theme before first paint.** CSS keys off `html[data-theme="light"|"dark"]`, and a tiny inline script in `index.html` sets it from a `localStorage` mirror of the saved choice (resolving `system` with `matchMedia`) before the stylesheet loads. The mirror is a paint hint only: `config.json` stays the source of truth, and `get_settings` corrects the window if the two disagree.
+- **System follows Windows live.** A `matchMedia("(prefers-color-scheme: dark)")` listener repaints while `system` is selected, including an unsaved preview. The radio group is native inputs, so arrow keys switch themes and the swatch cards carry the checked state via `data-checked` rather than `:has`, which older WebView2 builds lack.
+- **No new surface.** The theme is one more field in the existing settings commands; no dependency, no network call, no extra window.

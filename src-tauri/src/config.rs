@@ -15,6 +15,39 @@ pub const MIN_VOLUME: f64 = 0.0;
 pub const MAX_VOLUME: f64 = 1.5;
 pub const DEFAULT_MAX_CHARS: usize = 20_000;
 pub const DEFAULT_BEEP: bool = true;
+pub const DEFAULT_THEME: Theme = Theme::System;
+
+/// Window colour theme chosen in the Appearance view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Follow the Windows app theme.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// The value stored in `config.json` and sent to the window.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// Parse a value from the window, rejecting anything else.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+}
 
 /// Application configuration loaded from `%APPDATA%\SpeakIt\config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,6 +58,7 @@ pub struct Config {
     pub volume: f64,
     pub max_chars: usize,
     pub beep: bool,
+    pub theme: Theme,
 }
 
 /// Result of loading and validating `config.json`.
@@ -45,6 +79,7 @@ impl Config {
             volume: DEFAULT_VOLUME,
             max_chars: DEFAULT_MAX_CHARS,
             beep: DEFAULT_BEEP,
+            theme: DEFAULT_THEME,
         }
     }
 
@@ -239,6 +274,17 @@ pub fn load_or_create(
         }
     }
 
+    if let Some(val) = map.get("theme") {
+        match serde_json::from_value::<Theme>(val.clone()) {
+            Ok(theme) => config.theme = theme,
+            Err(_) => {
+                let msg = "Invalid 'theme' in config.json (must be \"system\", \"light\" or \"dark\"); using default \"system\"".to_string();
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    }
+
     Ok(ConfigLoadOutcome {
         config,
         warnings,
@@ -333,7 +379,8 @@ mod tests {
             "speed": 1.5,
             "volume": 0.8,
             "max_chars": 5000,
-            "beep": false
+            "beep": false,
+            "theme": "dark"
         });
         fs::write(&config_path, json.to_string()).expect("write config");
 
@@ -349,6 +396,7 @@ mod tests {
         assert_eq!(outcome.config.volume, 0.8);
         assert_eq!(outcome.config.max_chars, 5000);
         assert!(!outcome.config.beep);
+        assert_eq!(outcome.config.theme, Theme::Dark);
     }
 
     #[test]
@@ -544,6 +592,42 @@ mod tests {
         assert_eq!(outcome.warnings.len(), 1);
         assert_eq!(outcome.config.beep, DEFAULT_BEEP);
         assert_eq!(outcome.config.max_chars, 20000);
+    }
+
+    #[test]
+    fn invalid_theme_uses_default_only() {
+        let dir = TempDirGuard::new("invalid_theme");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        for bad_theme in [serde_json::json!("sepia"), serde_json::json!(1)] {
+            let json = serde_json::json!({
+                "hotkey": "Ctrl+Alt+R",
+                "voice_model_path": default_voice.to_string_lossy(),
+                "speed": 1.2,
+                "volume": 1.0,
+                "max_chars": 20000,
+                "theme": bad_theme
+            });
+            fs::write(&config_path, json.to_string()).expect("write config");
+
+            let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+            assert_eq!(outcome.warnings.len(), 1);
+            assert_eq!(outcome.config.theme, DEFAULT_THEME);
+            assert_eq!(outcome.config.speed, 1.2);
+        }
+    }
+
+    #[test]
+    fn theme_round_trips_as_lowercase_text() {
+        assert_eq!(Theme::parse("System"), Some(Theme::System));
+        assert_eq!(Theme::parse(" dark "), Some(Theme::Dark));
+        assert_eq!(Theme::parse("sepia"), None);
+        assert_eq!(DEFAULT_THEME.as_str(), "system");
+        assert_eq!(
+            serde_json::to_string(&Theme::Light).expect("serialize"),
+            "\"light\""
+        );
     }
 
     #[test]
