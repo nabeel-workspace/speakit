@@ -4,8 +4,6 @@ SpeakIt reads selected text aloud on Windows. Select text in any app, press a
 hotkey, and hear it in an offline Piper voice. It lives in the tray, has one
 small settings window, and sends no data anywhere.
 
-<img src="docs/settings-window.png" alt="SpeakIt settings window" width="400" />
-
 ## Install
 
 1. Download the newest `SpeakIt_<version>_x64-setup.exe` from
