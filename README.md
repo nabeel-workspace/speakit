@@ -27,7 +27,7 @@ Requires Windows 10 or 11, x64.
 
 ## Settings
 
-The window has a sidebar with four views:
+The window has a sidebar with five views:
 
 - **Hotkey** — click **Record**, then press a combination with at least one
   modifier (`Ctrl`, `Alt`, `Shift`, `Super`). Esc cancels.

@@ -139,6 +139,7 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 
 ### F5: Settings window
 - Given the app is running, when the user chooses **Settings…** from the tray or double-clicks the tray icon, then one centered window titled "SpeakIt Settings" opens. Closing it hides the window and leaves the app running.
+- The window opens at 960 x 540 (16:9) and can be resized or maximized, down to a 760 x 480 minimum so the sidebar and footer never collapse. The sidebar stays fixed and the footer stays pinned; when a view does not fit, that view scrolls.
 - The window has a left sidebar with **Hotkey**, **Reading**, **Voices**, **Appearance** and **About**. Each is a separate view; the footer with status, unsaved state, Cancel and Save stays visible on every view.
 - The window edits the hotkey, speed, volume, max characters, voice, whether to beep before and after a read, and the theme.
 - **Appearance** offers **System**, **Light** and **Dark**. System follows the Windows app theme and follows a change to it while the window is open. The choice applies as soon as it is picked, is written by Save, and Cancel leaves the saved theme in place.

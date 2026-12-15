@@ -211,8 +211,9 @@ pub fn open_window(app: &AppHandle) -> Result<(), String> {
         WebviewUrl::App("index.html".into()),
     )
     .title("SpeakIt Settings")
-    .inner_size(720.0, 800.0)
-    .resizable(false)
+    .inner_size(960.0, 540.0)
+    .min_inner_size(760.0, 480.0)
+    .resizable(true)
     .center()
     .build()
     .map_err(|err| format!("Failed to open settings: {err}"))?;

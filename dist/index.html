@@ -272,75 +272,77 @@
                 </div>
               </div>
 
-              <section class="panel">
-                <div class="about-hero">
-                  <img class="app-icon small" src="icon.svg" alt="" width="40" height="40" />
-                  <div class="about-titles">
-                    <h3>SpeakIt</h3>
-                    <p class="hint">Tray-only text-to-speech for Windows.</p>
+              <div class="about-grid">
+                <section class="panel">
+                  <div class="about-hero">
+                    <img class="app-icon small" src="icon.svg" alt="" width="40" height="40" />
+                    <div class="about-titles">
+                      <h3>SpeakIt</h3>
+                      <p class="hint">Tray-only text-to-speech for Windows.</p>
+                    </div>
+                    <span id="about-version" class="tag">v0.0.0</span>
                   </div>
-                  <span id="about-version" class="tag">v0.0.0</span>
-                </div>
 
-                <div class="divider" role="presentation"></div>
+                  <div class="divider" role="presentation"></div>
 
-                <h3 class="panel-title">Privacy</h3>
-                <p class="privacy-note">
-                  Selected text is read through the clipboard and is never logged
-                  or sent. Reads stay offline after a voice download, and the voice
-                  catalog is the only network use.
-                </p>
+                  <h3 class="panel-title">Privacy</h3>
+                  <p class="privacy-note">
+                    Selected text is read through the clipboard and is never logged
+                    or sent. Reads stay offline after a voice download, and the voice
+                    catalog is the only network use.
+                  </p>
 
-                <div class="divider" role="presentation"></div>
+                  <div class="divider" role="presentation"></div>
 
-                <h3 class="panel-title">Files</h3>
-                <dl class="paths">
-                  <div>
-                    <dt>Settings</dt>
-                    <dd id="config-path" class="mono">%APPDATA%\SpeakIt\config.json</dd>
+                  <h3 class="panel-title">Files</h3>
+                  <dl class="paths">
+                    <div>
+                      <dt>Settings</dt>
+                      <dd id="config-path" class="mono">%APPDATA%\SpeakIt\config.json</dd>
+                    </div>
+                    <div>
+                      <dt>Voices</dt>
+                      <dd id="voices-path" class="mono">%APPDATA%\SpeakIt\voices</dd>
+                    </div>
+                  </dl>
+                </section>
+
+                <section class="panel">
+                  <h3 class="panel-title">Links</h3>
+                  <div class="link-list">
+                    <button type="button" class="link-row" data-link="source">
+                      <span>Source code</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M7 17 17 7M9 7h8v8" />
+                      </svg>
+                    </button>
+                    <button type="button" class="link-row" data-link="issues">
+                      <span>Report an issue</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M7 17 17 7M9 7h8v8" />
+                      </svg>
+                    </button>
+                    <button type="button" class="link-row" data-link="license">
+                      <span>Licence (MIT)</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M7 17 17 7M9 7h8v8" />
+                      </svg>
+                    </button>
+                    <button type="button" class="link-row" data-link="notices">
+                      <span>Third-party notices</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M7 17 17 7M9 7h8v8" />
+                      </svg>
+                    </button>
+                    <button type="button" class="link-row" data-link="security">
+                      <span>Security policy</span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M7 17 17 7M9 7h8v8" />
+                      </svg>
+                    </button>
                   </div>
-                  <div>
-                    <dt>Voices</dt>
-                    <dd id="voices-path" class="mono">%APPDATA%\SpeakIt\voices</dd>
-                  </div>
-                </dl>
-              </section>
-
-              <section class="panel">
-                <h3 class="panel-title">Links</h3>
-                <div class="link-list">
-                  <button type="button" class="link-row" data-link="source">
-                    <span>Source code</span>
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                      <path d="M7 17 17 7M9 7h8v8" />
-                    </svg>
-                  </button>
-                  <button type="button" class="link-row" data-link="issues">
-                    <span>Report an issue</span>
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                      <path d="M7 17 17 7M9 7h8v8" />
-                    </svg>
-                  </button>
-                  <button type="button" class="link-row" data-link="license">
-                    <span>Licence (MIT)</span>
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                      <path d="M7 17 17 7M9 7h8v8" />
-                    </svg>
-                  </button>
-                  <button type="button" class="link-row" data-link="notices">
-                    <span>Third-party notices</span>
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                      <path d="M7 17 17 7M9 7h8v8" />
-                    </svg>
-                  </button>
-                  <button type="button" class="link-row" data-link="security">
-                    <span>Security policy</span>
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                      <path d="M7 17 17 7M9 7h8v8" />
-                    </svg>
-                  </button>
-                </div>
-              </section>
+                </section>
+              </div>
             </section>
           </div>
 
