@@ -285,3 +285,10 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778‚Ä
 - **Installer icon:** NSIS does not inherit the app icon by default. `bundle.windows.nsis.installerIcon` and `uninstallerIcon` now point at `icons/icon.ico`, so the setup and uninstaller executables show the SpeakIt logo instead of the default NSIS icon. No extra image files or dependencies are added.
 - **Installer size (measured 2026-12-15):** 0.8.0 is **35,581,067 B** (33.93 MiB), under the 40 MiB gate. SHA-256 `AA7F0BCEACEB352C57C272ED7230E18C82F354E2EDA6669364FBA58EDAD8413B`.
 - **Installer size (measured 2026-12-16):** 0.9.0 is **35,578,844 B** (33.93 MiB), under the 40 MiB gate. SHA-256 `BFB19F65EA3B88D0056E5E66E7F9185CABB8438B8044BC1428BD566EA98F5CD3`.
+
+### Non-ASCII text mangled on Windows (issue #27, fixed 2026-12-18)
+
+- **Symptom:** selected text containing typographic punctuation such as `‚Äù` (U+201D) logged `UnicodeEncodeError: 'utf-8' codec can't encode character '\udc9d' ... surrogates not allowed` and `sample_count=0`, so that sentence was silent.
+- **Root cause:** Rust writes the request as raw UTF-8 JSON, but Windows piped stdin in `piper_worker.py` defaulted to cp1252 with `surrogateescape`. The byte `0x9D` of U+201D is undefined in cp1252 and became the lone surrogate `\udc9d`, which Piper's `espeakbridge` rejects. Most ASCII text was unaffected.
+- **Fix:** `piper_worker.py` reads raw stdin bytes (`sys.stdin.buffer.readline()`) and lets `json.loads` decode UTF-8, independent of the Windows code page. Regression test `piper_handles_unicode_punctuation_in_text` synthesizes curly quotes and an em dash and asserts non-empty audio.
+- **Installer size (measured 2026-12-18):** 0.9.1 is **35,572,627 B** (33.92 MiB), under the 40 MiB gate. SHA-256 `5F3E6443A01C2A621F649A5A9B637EC299209F023DDBB44AB2FD3D551B5CCBD6`.

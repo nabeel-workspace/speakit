@@ -498,6 +498,35 @@ mod tests {
     }
 
     #[test]
+    fn piper_handles_unicode_punctuation_in_text() {
+        let model = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("voices")
+            .join("en_US-amy-medium.onnx");
+        if !model.is_file() {
+            return;
+        }
+
+        let (py, site) = PiperEngine::resolve_python_env(None, None);
+        let mut engine = PiperEngine::start(py, site, model).expect("start PiperEngine");
+        let opts = SpeechOptions {
+            length_scale: 1.0,
+            volume: 1.0,
+        };
+
+        let seg = engine
+            .synthesize(
+                "She said \u{201c}No text selected\u{201d} \u{2014} then stopped.",
+                opts,
+            )
+            .expect("synthesize text with curly quotes and em dash");
+        assert!(seg.sample_rate > 0);
+        assert!(!seg.samples.is_empty());
+        assert!(engine.is_alive());
+
+        engine.shutdown();
+    }
+
+    #[test]
     fn piper_five_runs_three_sentences_measure_first_audio_ms() {
         let model = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("voices")

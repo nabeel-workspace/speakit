@@ -24,7 +24,9 @@ def main() -> int:
     sys.stdout.buffer.flush()
 
     while True:
-        line = sys.stdin.readline()
+        # Read raw UTF-8 bytes: Windows piped stdin otherwise decodes with the
+        # locale code page (cp1252), corrupting quotes/dashes into surrogates.
+        line = sys.stdin.buffer.readline()
         if not line:
             break
 
