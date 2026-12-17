@@ -12,6 +12,31 @@ const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(300);
 const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const CLIPBOARD_POLL_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// Physical work area and DPI scale of a monitor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonitorArea {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_factor: f64,
+}
+
+/// Work area and scale of the monitor holding the foreground window.
+///
+/// Falls back to the cursor monitor and then the primary monitor if there is
+/// no foreground window.
+pub fn active_monitor_area() -> Option<MonitorArea> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::active_monitor_area()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 /// Configure a child process command for background execution without a console window.
 pub fn configure_hidden_process(cmd: &mut Command) {
     #[cfg(target_os = "windows")]

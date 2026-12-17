@@ -1,6 +1,7 @@
 use crate::catalog;
 use crate::config::{self, Config};
 use crate::download;
+use crate::hud::Hud;
 use crate::platform::{self, SelectionError, SelectionOutcome};
 use crate::sentences::{self, has_speakable_content};
 use crate::settings::{self, AppSettings};
@@ -84,6 +85,7 @@ pub(crate) struct SpeechRuntime {
     engine_failed: Arc<AtomicBool>,
     tray: TrayIcon,
     app: AppHandle,
+    hud: Arc<Hud>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -95,6 +97,7 @@ impl SpeechRuntime {
         python_path: Option<PathBuf>,
         model_path: PathBuf,
         live: Arc<Mutex<LiveSettings>>,
+        hud: Arc<Hud>,
     ) -> Result<Self, String> {
         let player = Arc::new(AudioPlayer::new()?);
         let player_worker = Arc::clone(&player);
@@ -114,12 +117,14 @@ impl SpeechRuntime {
 
         let app_worker = app.clone();
         let tray_worker = tray.clone();
+        let hud_worker = Arc::clone(&hud);
         let worker = thread::Builder::new()
             .name("speakit-speech".to_string())
             .spawn(move || {
                 run_speech_worker(
                     app_worker,
                     tray_worker,
+                    hud_worker,
                     python_exe,
                     python_path,
                     model_path,
@@ -147,6 +152,7 @@ impl SpeechRuntime {
             engine_failed,
             tray,
             app,
+            hud,
             worker: Some(worker),
         })
     }
@@ -200,6 +206,9 @@ impl SpeechRuntime {
 
     fn handle_hotkey_pressed(&self) {
         let hotkey_pressed_at = Instant::now();
+        // Every press gives immediate visual feedback and follows the active
+        // monitor, even if the action below is ignored as a duplicate.
+        self.hud.press_pending();
 
         // A switch has queued the new read but the speech worker has not started
         // it yet. Ignore presses here instead of treating the app as idle and
@@ -216,7 +225,10 @@ impl SpeechRuntime {
             let _ = self.stop_speaking();
 
             match source {
-                Some(SpeakingSource::Preview) => return,
+                Some(SpeakingSource::Preview) => {
+                    self.hud.show_brief_stop();
+                    return;
+                }
                 Some(SpeakingSource::Selection(interrupted)) => {
                     if self.engine_failed_guard() {
                         return;
@@ -227,6 +239,7 @@ impl SpeechRuntime {
                     tracing::warn!(
                         "Speaking without a recorded source; treating the hotkey as a stop"
                     );
+                    self.hud.show_brief_stop();
                 }
             }
             return;
@@ -246,6 +259,7 @@ impl SpeechRuntime {
         }
         tracing::error!("Voice engine stopped; ignoring hotkey read request");
         notify_user(&self.app, "Voice engine stopped");
+        self.hud.show_error("Voice engine stopped");
         true
     }
 
@@ -265,6 +279,7 @@ impl SpeechRuntime {
         let tooltip_epoch = Arc::clone(&self.tooltip_epoch);
         let capture_flag = Arc::clone(&self.capture_in_progress);
         let switch_pending = Arc::clone(&self.switch_pending);
+        let hud = Arc::clone(&self.hud);
 
         if let Err(err) = thread::Builder::new()
             .name("speakit-capture".to_string())
@@ -272,6 +287,7 @@ impl SpeechRuntime {
                 run_selection_capture(
                     &app,
                     &tray,
+                    &hud,
                     &state,
                     &tooltip_epoch,
                     &switch_pending,
@@ -346,6 +362,7 @@ fn decide_after_capture(
 fn run_selection_capture(
     app: &AppHandle,
     tray: &TrayIcon,
+    hud: &Hud,
     state: &Arc<Mutex<SpeechState>>,
     tooltip_epoch: &Arc<AtomicU64>,
     switch_pending: &Arc<AtomicBool>,
@@ -357,6 +374,7 @@ fn run_selection_capture(
         Ok(r) => r,
         Err(err) => {
             tracing::error!(?err, "Failed to initialize selection reader");
+            hud.show_error("Selection failed");
             return;
         }
     };
@@ -385,22 +403,29 @@ fn run_selection_capture(
                 }
                 tracing::error!(error = %err, "Failed to send captured text to speech worker");
                 notify_user(app, "Voice engine stopped");
+                hud.show_error("Voice engine stopped");
             }
         }
-        CaptureAction::StayStopped { text_len } => match text_len {
-            Some(text_len) => tracing::info!(text_len, "Same selection; staying stopped"),
-            None => tracing::info!("No text selected; staying stopped"),
-        },
+        CaptureAction::StayStopped { text_len } => {
+            match text_len {
+                Some(text_len) => tracing::info!(text_len, "Same selection; staying stopped"),
+                None => tracing::info!("No text selected; staying stopped"),
+            }
+            hud.show_brief_stop();
+        }
         CaptureAction::NoTextSelected => {
             tracing::info!("No text selected");
             show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "No text selected");
+            hud.show_error("No text selected");
         }
         CaptureAction::ClipboardBusy => {
             tracing::error!("Clipboard busy");
             show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "Clipboard busy");
+            hud.show_error("Clipboard busy");
         }
         CaptureAction::LogFailure(err) => {
             tracing::error!(error = %err, "Selection capture failed");
+            hud.show_error("Selection failed");
         }
     }
 }
@@ -503,6 +528,7 @@ fn active_source_snapshot(
 fn run_speech_worker(
     app: AppHandle,
     tray: TrayIcon,
+    hud: Arc<Hud>,
     python_exe: PathBuf,
     python_path: Option<PathBuf>,
     model_path: PathBuf,
@@ -550,6 +576,7 @@ fn run_speech_worker(
                 stream_text(
                     &app,
                     &tray,
+                    &hud,
                     &mut supervisor,
                     &player,
                     &state,
@@ -746,6 +773,7 @@ fn same_voice_path(left: &Path, right: &Path) -> bool {
 fn stream_text(
     app: &AppHandle,
     tray: &TrayIcon,
+    hud: &Hud,
     supervisor: &mut EngineSupervisor,
     player: &AudioPlayer,
     state: &Arc<Mutex<SpeechState>>,
@@ -761,6 +789,7 @@ fn stream_text(
 ) {
     if !has_speakable_content(text) {
         switch_pending.store(false, Ordering::Release);
+        hud.dismiss();
         return;
     }
 
@@ -776,6 +805,7 @@ fn stream_text(
 
     if split.sentences.is_empty() {
         switch_pending.store(false, Ordering::Release);
+        hud.dismiss();
         return;
     }
 
@@ -789,12 +819,14 @@ fn stream_text(
     let mut sentence_index = 0usize;
     let mut max_inter_sentence_gap_ms = 0u64;
     let mut failed = false;
+    let mut hud_failure: Option<&'static str> = None;
 
     set_active_source(
         active_source,
         Some(SpeakingSource::Selection(text.to_string())),
     );
     set_speaking_state(app, state, tray, SpeechState::Speaking);
+    let hud_epoch = hud.show_speaking();
     // The worker is now the active read, so the hotkey must stop treating the
     // press window as a pending switch.
     switch_pending.store(false, Ordering::Release);
@@ -868,6 +900,7 @@ fn stream_text(
                 tracing::error!(error = %err, "Speech synthesis failed");
                 if matches!(err, crate::speech::EngineError::Dead(_)) {
                     engine_failed.store(true, Ordering::Release);
+                    hud_failure = Some("Voice engine stopped");
                 }
                 failed = true;
                 break;
@@ -891,6 +924,7 @@ fn stream_text(
         q.clear();
     }
     set_idle_state(app, state, tray, active_source);
+    hud.finish_reading(hud_epoch, hud_failure);
     tracing::info!(
         sentences_played = sentence_index,
         max_inter_sentence_gap_ms,
@@ -961,7 +995,13 @@ pub(crate) fn register_global_hotkey(app: &AppHandle, hotkey_str: &str) -> Resul
                     if let Ok(guard) = state.lock() {
                         match guard.as_ref() {
                             Some(runtime) => runtime.handle_hotkey_pressed(),
-                            None => notify_user(app_handle, "No voice installed — open Settings"),
+                            None => {
+                                notify_user(app_handle, "No voice installed — open Settings");
+                                if let Some(hud) = app_handle.try_state::<Arc<Hud>>() {
+                                    hud.inner()
+                                        .press_error("No voice installed — open Settings");
+                                }
+                            }
                         }
                     }
                 }
@@ -985,6 +1025,10 @@ pub(crate) fn start_speech_runtime(
     let tray = app
         .tray_by_id("main-tray")
         .ok_or_else(|| "The tray icon is not available.".to_string())?;
+    let hud = app
+        .try_state::<Arc<Hud>>()
+        .map(|state| Arc::clone(state.inner()))
+        .ok_or_else(|| "The HUD is not available.".to_string())?;
 
     let runtime = SpeechRuntime::start(
         app.clone(),
@@ -993,6 +1037,7 @@ pub(crate) fn start_speech_runtime(
         settings.python_path.clone(),
         model_path,
         Arc::clone(&settings.live),
+        hud,
     )?;
 
     let holder = app
@@ -1138,6 +1183,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 python_exe: python_exe.clone(),
                 python_path: python_path.clone(),
             });
+            let hud = Hud::create(app.handle());
+            app.manage(Arc::clone(&hud));
             app.manage(Arc::new(download::DownloadManager::new()));
 
             let settings_item =
@@ -1184,6 +1231,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     python_path.clone(),
                     model_path.clone(),
                     live,
+                    Arc::clone(&hud),
                 ) {
                     Ok(runtime) => {
                         if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {

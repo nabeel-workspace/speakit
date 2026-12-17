@@ -286,9 +286,19 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778�
 - **Installer size (measured 2026-12-15):** 0.8.0 is **35,581,067 B** (33.93 MiB), under the 40 MiB gate. SHA-256 `AA7F0BCEACEB352C57C272ED7230E18C82F354E2EDA6669364FBA58EDAD8413B`.
 - **Installer size (measured 2026-12-16):** 0.9.0 is **35,578,844 B** (33.93 MiB), under the 40 MiB gate. SHA-256 `BFB19F65EA3B88D0056E5E66E7F9185CABB8438B8044BC1428BD566EA98F5CD3`.
 
+### Hotkey HUD (ADR 0002, issue #28, 2026-12-18)
+
+- **Window:** Tauri webview label `hud` loading `dist/hud.html`, created hidden in `setup()`, transparent, undecorated, always on top, skips the taskbar, non-focusable, and click-through (`set_ignore_cursor_events(true)`). No new dependency and no config field.
+- **Placement:** transparent 304x80 logical px window at top-centre of the monitor holding the foreground window at hotkey press, with a 12 logical px top gap. Win32 `GetForegroundWindow` + `GetMonitorInfoW` (work area) + `GetDpiForMonitor` in `platform/windows.rs` supply physical coordinates and DPI scale; the monitor chosen at press is kept for that read/HUD session, and the next press follows the active monitor again. Fallback is cursor monitor, then primary monitor via Tauri if the platform helper is unavailable.
+- **Feedback timing:** pending waveform immediately on press; full waveform while speaking (`hud:speaking`); after finish, lingers 600 ms then fades 200 ms (`hud:idle`, native hide after 800 ms). Non-starting presses show a stop pulse for 800 ms. Errors show a short text label in the pill for 1.8 s including fade. Fade/slide in is 150 ms and fade out 200 ms.
+- **Messages:** error labels reuse "No text selected", "Clipboard busy", and "Voice engine stopped"; no installed voice uses "No voice installed — open Settings"; other capture failures use "Selection failed". Settings Preview/Sample buttons do not show the HUD; pressing the hotkey to stop a voice preview shows the brief stop pulse.
+- **Events:** `hud:show` (`mode` pending/stop/error, optional `message` and `durationMs`), `hud:speaking`, `hud:idle`, `hud:hide`. An epoch counter guards hide timers so a stale speech-worker finish cannot hide a newer hotkey press. `capabilities/default.json` includes the `hud` window label.
+- **Scope:** HUD only; existing read beep unchanged. A distinct press sound is deferred to a later issue.
+
 ### Non-ASCII text mangled on Windows (issue #27, fixed 2026-12-18)
 
 - **Symptom:** selected text containing typographic punctuation such as `”` (U+201D) logged `UnicodeEncodeError: 'utf-8' codec can't encode character '\udc9d' ... surrogates not allowed` and `sample_count=0`, so that sentence was silent.
 - **Root cause:** Rust writes the request as raw UTF-8 JSON, but Windows piped stdin in `piper_worker.py` defaulted to cp1252 with `surrogateescape`. The byte `0x9D` of U+201D is undefined in cp1252 and became the lone surrogate `\udc9d`, which Piper's `espeakbridge` rejects. Most ASCII text was unaffected.
 - **Fix:** `piper_worker.py` reads raw stdin bytes (`sys.stdin.buffer.readline()`) and lets `json.loads` decode UTF-8, independent of the Windows code page. Regression test `piper_handles_unicode_punctuation_in_text` synthesizes curly quotes and an em dash and asserts non-empty audio.
 - **Installer size (measured 2026-12-18):** 0.9.1 is **35,572,627 B** (33.92 MiB), under the 40 MiB gate. SHA-256 `5F3E6443A01C2A621F649A5A9B637EC299209F023DDBB44AB2FD3D551B5CCBD6`.
+- **Installer size (measured 2026-12-18):** 0.10.0 is **35,605,624 B** (33.96 MiB), under the 40 MiB gate. SHA-256 `A1D5A38F7CD41B9C2CFDD15434D6783539A85D936E3AE837D36BBB0873976992`.

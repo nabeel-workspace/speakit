@@ -1,6 +1,6 @@
 use crate::platform::{
     capture_selection_with, sleep_fn_default, ClipboardBackend, ClipboardError, KeySimulator,
-    SelectionError, SelectionOutcome, SelectionReader,
+    MonitorArea, SelectionError, SelectionOutcome, SelectionReader,
 };
 use arboard::{Clipboard, Error as ArboardError};
 use enigo::{
@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MODIFIER_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const SW_SHOWNORMAL: i32 = 1;
+const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
+const MONITOR_DEFAULTTONEAREST: u32 = 2;
+const MDT_EFFECTIVE_DPI: i32 = 0;
+const BASE_DPI: f64 = 96.0;
 
 const VK_SHIFT: i32 = 0x10;
 const VK_CONTROL: i32 = 0x11;
@@ -22,9 +26,46 @@ const VK_MENU: i32 = 0x12;
 const VK_LWIN: i32 = 0x5B;
 const VK_RWIN: i32 = 0x5C;
 
+#[repr(C)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: Rect,
+    rc_work: Rect,
+    dw_flags: u32,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
+    fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    fn MonitorFromWindow(hwnd: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
+    fn MonitorFromPoint(pt: Point, flags: u32) -> *mut std::ffi::c_void;
+    fn GetCursorPos(pt: *mut Point) -> i32;
+    fn GetMonitorInfoW(monitor: *mut std::ffi::c_void, info: *mut MonitorInfo) -> i32;
+}
+
+#[link(name = "shcore")]
+unsafe extern "system" {
+    fn GetDpiForMonitor(
+        monitor: *mut std::ffi::c_void,
+        dpi_type: i32,
+        dpi_x: *mut u32,
+        dpi_y: *mut u32,
+    ) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -74,6 +115,79 @@ fn wide(value: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+/// Work area and effective DPI scale of the monitor holding the foreground window.
+pub fn active_monitor_area() -> Option<MonitorArea> {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let mut monitor = if foreground.is_null() {
+            std::ptr::null_mut()
+        } else {
+            MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST)
+        };
+
+        if monitor.is_null() {
+            let mut cursor = Point { x: 0, y: 0 };
+            if GetCursorPos(&mut cursor) != 0 {
+                monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+            }
+        }
+
+        if monitor.is_null() {
+            monitor = MonitorFromPoint(Point { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        }
+
+        if monitor.is_null() {
+            return None;
+        }
+
+        let empty = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let mut info = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: empty,
+            rc_work: Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            dw_flags: 0,
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+
+        let width = (info.rc_work.right - info.rc_work.left).max(0) as u32;
+        let height = (info.rc_work.bottom - info.rc_work.top).max(0) as u32;
+        if width == 0 || height == 0 {
+            return None;
+        }
+
+        let mut dpi_x = 0u32;
+        let mut dpi_y = 0u32;
+        let scale_factor = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+            == 0
+            && dpi_x > 0
+        {
+            f64::from(dpi_x) / BASE_DPI
+        } else {
+            1.0
+        };
+
+        Some(MonitorArea {
+            left: info.rc_work.left,
+            top: info.rc_work.top,
+            width,
+            height,
+            scale_factor,
+        })
+    }
 }
 
 /// Hide the console window when spawning background helper processes on Windows.

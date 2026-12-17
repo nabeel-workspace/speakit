@@ -19,6 +19,9 @@ Requires Windows 10 or 11, x64.
 
 - Select text in any app, then press **Ctrl+Alt+R**. Press the hotkey again to
   stop, or select other text and press it to switch.
+- A small waveform pill appears at the top of the active monitor on each
+  hotkey press. It follows the monitor where you are working, including
+  multi-monitor setups with different scaling.
 - Double-click the tray icon, use **Settings…** in the tray menu, or start
   SpeakIt again from the desktop or Start menu to open Settings.
 - Closing Settings hides it. SpeakIt keeps running in the tray.
