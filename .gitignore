@@ -12,3 +12,5 @@ installers/
 .agents/
 .claude/
 skills-lock.json
+
+.vercel

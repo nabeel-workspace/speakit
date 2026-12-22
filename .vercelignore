@@ -1,0 +1,13 @@
+# The Vercel project serves the static landing page in site/ only.
+src-tauri/
+dist/
+docs/
+installers/
+scripts/
+spike/
+.hallmark/
+.agents/
+.claude/
+.freebuff/
+.github/
+site/.hallmark/
