@@ -1,0 +1,68 @@
+/*
+ * SpeakIt landing tokens.
+ * Colours, radii and shadows mirror dist/settings.css so the landing page and
+ * the Settings window share one light/dark design system.
+ */
+
+:root {
+  color-scheme: light;
+  --background: #fafafa;
+  --foreground: #09090b;
+  --card: #ffffff;
+  --muted: #f4f4f5;
+  --muted-foreground: #5f5f68;
+  --border: #e4e4e7;
+  --input: #d4d4d8;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --destructive: #b91c1c;
+  --success: #166534;
+  --ring: #71717a;
+  --radius: 8px;
+  --radius-sm: 6px;
+  --shadow: 0 1px 2px rgba(9, 9, 11, 0.05);
+
+  /* Landing layout and type */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "Consolas", monospace;
+  --col: 42.5rem;
+  --hero-col: 41rem;
+  --gutter: clamp(1.25rem, 4vw, 2rem);
+  --section-gap: clamp(2.25rem, 5vw, 3.25rem);
+
+  /* Keycap */
+  --key-well: #ededf0;
+  --key-cap-top: #ffffff;
+  --key-cap-bottom: #f1f1f3;
+  --key-edge: #d4d4d8;
+  --key-highlight: rgba(255, 255, 255, 0.92);
+  --key-shadow: 0 10px 22px rgba(9, 9, 11, 0.14), 0 2px 4px rgba(9, 9, 11, 0.08);
+  --key-shadow-press: 0 2px 6px rgba(9, 9, 11, 0.12);
+  --key-glyph: #18181b;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #111113;
+  --muted: #1c1c20;
+  --muted-foreground: #a1a1aa;
+  --border: #27272a;
+  --input: #3f3f46;
+  --primary: #fafafa;
+  --primary-foreground: #18181b;
+  --destructive: #f87171;
+  --success: #4ade80;
+  --ring: #a1a1aa;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  --key-well: #0d0d0f;
+  --key-cap-top: #242428;
+  --key-cap-bottom: #151518;
+  --key-edge: #3f3f46;
+  --key-highlight: rgba(255, 255, 255, 0.14);
+  --key-shadow: 0 12px 26px rgba(0, 0, 0, 0.6), 0 2px 5px rgba(0, 0, 0, 0.5);
+  --key-shadow-press: 0 2px 6px rgba(0, 0, 0, 0.55);
+  --key-glyph: #fafafa;
+}
