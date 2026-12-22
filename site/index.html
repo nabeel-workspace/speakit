@@ -47,9 +47,6 @@
       <div class="header-tools">
         <nav class="header-nav" aria-label="Sections">
           <a href="#features">Features</a>
-          <a href="#speed">Speed</a>
-          <a href="#privacy">Privacy</a>
-          <a href="#faq">Questions</a>
         </nav>
 
         <a
@@ -250,124 +247,6 @@
                 <li>%APPDATA%</li>
               </ul>
             </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="section" id="speed" aria-labelledby="speed-title">
-        <div class="view-head">
-          <div>
-            <h2 id="speed-title">First audio in under a second</h2>
-            <p>Warm worker, measured on version 0.4.3.</p>
-          </div>
-          <span class="tag">Milliseconds</span>
-        </div>
-
-        <div class="panel table-panel">
-          <table class="latency-table">
-            <caption>
-              First sentence of a three-sentence sample, in milliseconds.
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col">Voice</th>
-                <th scope="col">Run 1</th>
-                <th scope="col">Run 2</th>
-                <th scope="col">Run 3</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">Amy</th>
-                <td class="num" data-label="Run 1">384</td>
-                <td class="num" data-label="Run 2">279</td>
-                <td class="num" data-label="Run 3">272</td>
-              </tr>
-              <tr>
-                <th scope="row">Mei</th>
-                <td class="num" data-label="Run 1">894</td>
-                <td class="num" data-label="Run 2">827</td>
-                <td class="num" data-label="Run 3">760</td>
-              </tr>
-              <tr>
-                <th scope="row">Fortune</th>
-                <td class="num" data-label="Run 1">305</td>
-                <td class="num" data-label="Run 2">214</td>
-                <td class="num" data-label="Run 3">208</td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="latency-note">
-            Mei is a local drop-in voice. All three are under the 1500 ms target.
-          </p>
-        </div>
-      </section>
-
-      <section class="section" id="privacy" aria-labelledby="privacy-title">
-        <div class="view-head">
-          <div>
-            <h2 id="privacy-title">Privacy</h2>
-            <p>What stays on your PC.</p>
-          </div>
-          <span class="offline">Offline</span>
-        </div>
-
-        <div class="panel privacy-panel">
-          <p class="privacy-statement">Selected text is never logged or sent.</p>
-          <p class="privacy-copy">
-            Reads stay offline once a voice is installed. Logs record text length only,
-            and settings and logs stay in <code>%APPDATA%\SpeakIt</code>.
-          </p>
-          <div class="privacy-actions">
-            <a class="btn btn-small" href="https://github.com/nabeel-workspace/speakit"
-              >Source on GitHub</a
-            >
-            <a
-              class="btn btn-small"
-              href="https://github.com/nabeel-workspace/speakit/security/policy"
-              >Security policy</a
-            >
-          </div>
-        </div>
-      </section>
-
-      <section class="section" id="faq" aria-labelledby="faq-title">
-        <div class="panel faq-panel">
-          <h2 class="panel-heading" id="faq-title">Questions</h2>
-          <div class="faq-list">
-            <details>
-              <summary>What does SpeakIt need?</summary>
-              <p>Windows 10 or 11, x64. It installs per user and needs no admin rights.</p>
-            </details>
-            <details>
-              <summary>Which apps work?</summary>
-              <p>Anything where copying works: browsers, PDF readers, editors and Office apps.</p>
-            </details>
-            <details>
-              <summary>Can I change the hotkey?</summary>
-              <p>
-                Yes. Open Settings, click Record, then press a combination with at least
-                one modifier. Esc cancels.
-              </p>
-            </details>
-            <details>
-              <summary>What uses the network?</summary>
-              <p>Only voice previews and downloads. Reads stay offline once a voice is installed.</p>
-            </details>
-            <details>
-              <summary>Where are settings and logs?</summary>
-              <p>
-                In <code>%APPDATA%\SpeakIt</code>. Logs record text length only, never the
-                selected text.
-              </p>
-            </details>
-            <details>
-              <summary>Is SpeakIt free?</summary>
-              <p>
-                Yes. The source is MIT licensed; the bundled Piper runtime is GPL-3.0 and
-                the Amy voice is CC BY 4.0.
-              </p>
-            </details>
           </div>
         </div>
       </section>
