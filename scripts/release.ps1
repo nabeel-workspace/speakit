@@ -95,6 +95,9 @@ if ($next -le $current) {
 if (-not $SkipChecks) {
     Push-Location $repoRoot
     try {
+        # whisper-rs needs libclang and the MSVC/SDK headers for clippy/tests.
+        . (Join-Path $PSScriptRoot 'build-env.ps1')
+
         Write-Host 'Checking formatting...'
         & cargo fmt --manifest-path src-tauri/Cargo.toml --check
         if ($LASTEXITCODE -ne 0) { throw "cargo fmt --check failed." }

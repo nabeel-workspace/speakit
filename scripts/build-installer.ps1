@@ -50,6 +50,9 @@ if ([string]::IsNullOrWhiteSpace($version)) {
 if (-not $SkipBuild) {
     Push-Location $repoRoot
     try {
+        # whisper-rs needs libclang and the MSVC/SDK headers to build.
+        . (Join-Path $PSScriptRoot 'build-env.ps1')
+
         # SpeakIt is English-only; drop the Hebrew and Arabic models and the
         # training code so the installer stays under the size gate.
         Write-Host 'Pruning optional Piper language data...'
