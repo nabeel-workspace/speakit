@@ -3,6 +3,7 @@
 mod app;
 mod catalog;
 mod config;
+mod dictation;
 mod download;
 mod hud;
 mod platform;

@@ -1,0 +1,26 @@
+{
+  "models": [
+    {
+      "id": "base.en",
+      "name": "Base (English)",
+      "description": "Recommended balance of speed and accuracy for everyday dictation.",
+      "file_name": "ggml-base.en.bin",
+      "size_bytes": 147964211,
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin",
+      "sha256": "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
+      "license": "MIT",
+      "homepage": "https://huggingface.co/ggerganov/whisper.cpp"
+    },
+    {
+      "id": "tiny.en",
+      "name": "Tiny (English)",
+      "description": "Fastest model with lighter accuracy. Good for slower PCs.",
+      "file_name": "ggml-tiny.en.bin",
+      "size_bytes": 77704715,
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin",
+      "sha256": "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
+      "license": "MIT",
+      "homepage": "https://huggingface.co/ggerganov/whisper.cpp"
+    }
+  ]
+}

@@ -33,6 +33,7 @@
     "category": "Productivity",
     "resources": [
       "voices-catalog.json",
+      "dictation-models.json",
       "piper-site/",
       "licenses/"
     ],
