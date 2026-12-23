@@ -1,6 +1,7 @@
 use crate::app::{register_global_hotkey, SpeechRuntime};
 use crate::catalog::{CatalogVoice, VoiceCatalog};
 use crate::config::{self, Config, Theme};
+use crate::dictation::catalog::DictationCatalog;
 use crate::platform;
 use crate::speech::LiveSettings;
 use crate::voices::{self, VoiceInfo};
@@ -36,6 +37,8 @@ pub struct AppSettings {
     pub voice_dirs: Vec<PathBuf>,
     pub voices_dir: PathBuf,
     pub catalog: VoiceCatalog,
+    pub models_dir: PathBuf,
+    pub dictation_catalog: DictationCatalog,
     pub python_exe: PathBuf,
     pub python_path: Option<PathBuf>,
 }

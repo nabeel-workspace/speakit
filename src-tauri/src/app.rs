@@ -1,5 +1,6 @@
 use crate::catalog;
 use crate::config::{self, Config};
+use crate::dictation;
 use crate::download;
 use crate::hud::Hud;
 use crate::platform::{self, SelectionError, SelectionOutcome};
@@ -951,6 +952,24 @@ fn resolve_catalog_path(resource_dir: Option<&PathBuf>, app_dir: &Path) -> PathB
     app_dir.join(catalog::CATALOG_FILE_NAME)
 }
 
+/// Find the shipped dictation model catalog using the same lookup order.
+fn resolve_dictation_catalog_path(resource_dir: Option<&PathBuf>, app_dir: &Path) -> PathBuf {
+    let file_name = dictation::catalog::CATALOG_FILE_NAME;
+    if let Some(dir) = resource_dir {
+        let candidate = crate::speech::piper::strip_windows_verbatim(dir.join(file_name));
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(file_name);
+    if manifest.is_file() {
+        return manifest;
+    }
+
+    app_dir.join(file_name)
+}
+
 fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
     if let Ok(resource_dir) = app.path().resource_dir() {
         let bundled = crate::speech::piper::strip_windows_verbatim(
@@ -1073,7 +1092,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             settings::open_link,
             download::download_voice,
             download::cancel_download,
-            download::preview_sample
+            download::preview_sample,
+            download::download_dictation_model
         ])
         .setup(|app| {
             let app_dir = config::resolve_app_dir(
@@ -1132,6 +1152,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 tracing::info!(removed_partials, "Removed partial voice downloads");
             }
 
+            let models_dir = app_dir.join("models");
+            if let Err(err) = std::fs::create_dir_all(&models_dir) {
+                tracing::warn!(error = %err, "Failed to create dictation models folder");
+            }
+            let removed_model_partials = download::purge_partials(&models_dir);
+            if removed_model_partials > 0 {
+                tracing::info!(
+                    removed_partials = removed_model_partials,
+                    "Removed partial dictation model downloads"
+                );
+            }
+
             let (python_exe, python_path) =
                 PiperEngine::resolve_python_env(resource_dir.as_deref(), Some(&app_dir));
 
@@ -1173,6 +1205,35 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
             };
 
+            let dictation_catalog_path =
+                resolve_dictation_catalog_path(resource_dir.as_ref(), &app_dir);
+            let dictation_catalog =
+                match dictation::catalog::DictationCatalog::load(&dictation_catalog_path) {
+                    Ok((dictation_catalog, warnings)) => {
+                        for warning in &warnings {
+                            tracing::warn!(
+                                catalog = %dictation_catalog_path.display(),
+                                reason = %warning,
+                                "Skipped an invalid dictation model catalog entry"
+                            );
+                        }
+                        tracing::info!(
+                            catalog = %dictation_catalog_path.display(),
+                            entries = dictation_catalog.entries().len(),
+                            "Loaded dictation model catalog"
+                        );
+                        dictation_catalog
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            catalog = %dictation_catalog_path.display(),
+                            error = %err,
+                            "Dictation model catalog could not be loaded"
+                        );
+                        dictation::catalog::DictationCatalog::default()
+                    }
+                };
+
             app.manage(AppSettings {
                 config: Mutex::new(loaded_cfg.clone()),
                 config_path: config_path.clone(),
@@ -1180,6 +1241,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 voice_dirs,
                 voices_dir: voices_dir.clone(),
                 catalog: voice_catalog,
+                models_dir: models_dir.clone(),
+                dictation_catalog,
                 python_exe: python_exe.clone(),
                 python_path: python_path.clone(),
             });
@@ -1290,6 +1353,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 let removed = download::purge_partials(&settings.voices_dir);
                 if removed > 0 {
                     tracing::info!(removed, "Removed partial downloads on exit");
+                }
+                let removed_models = download::purge_partials(&settings.models_dir);
+                if removed_models > 0 {
+                    tracing::info!(
+                        removed = removed_models,
+                        "Removed partial model downloads on exit"
+                    );
                 }
             }
             if let Some(state) = app_handle.try_state::<Mutex<Option<SpeechRuntime>>>() {

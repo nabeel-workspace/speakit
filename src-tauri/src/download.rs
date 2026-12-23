@@ -6,6 +6,7 @@
 //! voices and startup never touch the network.
 
 use crate::catalog::CatalogEntry;
+use crate::dictation::catalog::{validate_entry as validate_dictation_entry, DictationModelEntry};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -23,6 +24,8 @@ use rodio::Source;
 
 /// Progress event for the settings window: one download at a time.
 pub const PROGRESS_EVENT: &str = "voice-download-progress";
+/// Progress event for dictation model downloads.
+pub const DICTATION_PROGRESS_EVENT: &str = "dictation-model-progress";
 /// Suffix of a file that is still being written or verified.
 pub const PART_SUFFIX: &str = ".part";
 /// A download that has not moved by this much is not re-emitted.
@@ -56,6 +59,15 @@ pub struct InstallOutcome {
     pub id: String,
     pub model_path: String,
     pub sidecar_path: String,
+    pub already_installed: bool,
+}
+
+/// Result of a successful dictation model download.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationInstallOutcome {
+    pub id: String,
+    pub model_path: String,
     pub already_installed: bool,
 }
 
@@ -110,7 +122,7 @@ impl std::fmt::Display for DownloadError {
                 f,
                 "{file} has the wrong size (expected {expected} bytes, got {actual})"
             ),
-            Self::InvalidEntry(reason) => write!(f, "Voice entry is unusable: {reason}"),
+            Self::InvalidEntry(reason) => write!(f, "Catalog entry is unusable: {reason}"),
         }
     }
 }
@@ -287,6 +299,67 @@ where
         id: entry.id.clone(),
         model_path: model_path.display().to_string(),
         sidecar_path: sidecar_path.display().to_string(),
+        already_installed: false,
+    })
+}
+
+/// Download one dictation model into `dir` and move it into place.
+///
+/// The file streams into a `.part` file while hashing, must match the pinned
+/// size and SHA-256, and is renamed only after both checks pass.
+pub fn install_dictation_entry<F>(
+    entry: &DictationModelEntry,
+    dir: &Path,
+    client: &reqwest::blocking::Client,
+    cancel: &AtomicBool,
+    mut progress: F,
+) -> Result<DictationInstallOutcome, DownloadError>
+where
+    F: FnMut(&str, u64, u64),
+{
+    validate_dictation_entry(entry).map_err(DownloadError::InvalidEntry)?;
+
+    fs::create_dir_all(dir)?;
+    let model_path = dir.join(&entry.file_name);
+    let model_part = part_path(&model_path);
+    let total = entry.size_bytes;
+
+    if model_path.is_file() {
+        progress(STATE_INSTALLED, total, total);
+        return Ok(DictationInstallOutcome {
+            id: entry.id.clone(),
+            model_path: model_path.display().to_string(),
+            already_installed: true,
+        });
+    }
+
+    let result = (|| {
+        let response = fetch(client, &entry.url)?;
+        let (written, digest) = write_part(response, &model_part, cancel, |done| {
+            progress(STATE_DOWNLOADING, done.min(total), total)
+        })?;
+        if written != total {
+            return Err(DownloadError::Size {
+                file: entry.file_name.clone(),
+                expected: total,
+                actual: written,
+            });
+        }
+        progress(STATE_VERIFYING, total, total);
+        verify_hash(&entry.file_name, &entry.sha256, &digest)?;
+        replace_file(&model_part, &model_path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let _ = fs::remove_file(&model_part);
+        return Err(err);
+    }
+
+    progress(STATE_INSTALLED, total, total);
+    Ok(DictationInstallOutcome {
+        id: entry.id.clone(),
+        model_path: model_path.display().to_string(),
         already_installed: false,
     })
 }
@@ -482,6 +555,102 @@ pub async fn download_voice(
     }
 }
 
+/// Download a dictation model, then report progress to the window.
+#[tauri::command]
+pub async fn download_dictation_model(
+    app: AppHandle,
+    manager: State<'_, Arc<DownloadManager>>,
+    settings: State<'_, AppSettings>,
+    id: String,
+) -> Result<DictationInstallOutcome, String> {
+    let entry = settings
+        .dictation_catalog
+        .find(&id)
+        .cloned()
+        .ok_or_else(|| format!("Unknown dictation model: {id}"))?;
+    let dir = settings.models_dir.clone();
+    let entry_size = entry.size_bytes;
+    let entry_id = entry.id.clone();
+
+    let manager_inner = Arc::clone(manager.inner());
+    manager_inner.try_start(&entry_id)?;
+
+    let app_handle = app.clone();
+    let task_manager = Arc::clone(&manager_inner);
+    let task_id = entry_id.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let client = build_client()?;
+        let cancel = task_manager.cancel_flag();
+        let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
+        let emit_app = app_handle.clone();
+        let emit_id = task_id.clone();
+
+        install_dictation_entry(&entry, &dir, &client, &cancel, |state, done, total| {
+            let final_state = state != STATE_DOWNLOADING;
+            if !final_state && last_emit.elapsed() < PROGRESS_INTERVAL {
+                return;
+            }
+            last_emit = Instant::now();
+            if let Err(err) = emit_app.emit(
+                DICTATION_PROGRESS_EVENT,
+                DownloadProgress {
+                    id: emit_id.clone(),
+                    state: state.to_string(),
+                    downloaded: done,
+                    total,
+                    message: None,
+                },
+            ) {
+                tracing::warn!(error = %err, "Failed to send dictation download progress");
+            }
+        })
+    })
+    .await;
+
+    manager_inner.finish();
+
+    match result {
+        Ok(Ok(outcome)) => {
+            tracing::info!(
+                id = %outcome.id,
+                already_installed = outcome.already_installed,
+                path = %outcome.model_path,
+                "Dictation model download finished"
+            );
+            Ok(outcome)
+        }
+        Ok(Err(err)) => {
+            let state = if err.is_cancelled() {
+                STATE_CANCELLED
+            } else {
+                STATE_FAILED
+            };
+            let message = err.to_string();
+            tracing::warn!(
+                id = %entry_id,
+                state,
+                error = %message,
+                "Dictation model download failed"
+            );
+            let _ = app.emit(
+                DICTATION_PROGRESS_EVENT,
+                DownloadProgress {
+                    id: entry_id.clone(),
+                    state: state.to_string(),
+                    downloaded: 0,
+                    total: entry_size,
+                    message: Some(message.clone()),
+                },
+            );
+            Err(message)
+        }
+        Err(err) => {
+            tracing::error!(id = %entry_id, error = %err, "Dictation model download task stopped");
+            Err(format!("Download task stopped: {err}"))
+        }
+    }
+}
+
 /// Stop the running download. Returns true when a download was running.
 #[tauri::command]
 pub fn cancel_download(manager: State<'_, Arc<DownloadManager>>, id: Option<String>) -> bool {
@@ -605,6 +774,20 @@ mod tests {
         }
     }
 
+    fn dictation_entry() -> DictationModelEntry {
+        DictationModelEntry {
+            id: "tiny.en".to_string(),
+            name: "Tiny (English)".to_string(),
+            description: "Fastest model.".to_string(),
+            file_name: "ggml-tiny.en.bin".to_string(),
+            size_bytes: 5,
+            url: "https://example.com/ggml-tiny.en.bin".to_string(),
+            sha256: HELLO_SHA.to_string(),
+            license: "MIT".to_string(),
+            homepage: "https://example.com".to_string(),
+        }
+    }
+
     #[test]
     fn hashes_bytes_while_writing() {
         let dir = TempDir::new("hash");
@@ -716,6 +899,68 @@ mod tests {
 
         manager.finish();
         manager.try_start("fortune-en-multi").expect("second start");
+    }
+
+    #[test]
+    fn installed_dictation_entry_needs_no_download() {
+        let dir = TempDir::new("dictation-installed");
+        let entry = dictation_entry();
+        fs::write(dir.0.join("ggml-tiny.en.bin"), b"hello").expect("write model");
+
+        let client = build_client().expect("client");
+        let cancel = AtomicBool::new(false);
+        let outcome = install_dictation_entry(&entry, &dir.0, &client, &cancel, |_, _, _| {})
+            .expect("already installed");
+
+        assert!(outcome.already_installed);
+        assert_eq!(outcome.id, "tiny.en");
+        assert_eq!(
+            outcome.model_path,
+            dir.0.join("ggml-tiny.en.bin").display().to_string()
+        );
+    }
+
+    #[test]
+    fn rejects_an_unsafe_dictation_entry_before_any_download() {
+        let mut entry = dictation_entry();
+        entry.file_name = "../escape.bin".to_string();
+        let dir = TempDir::new("dictation-unsafe");
+        let client = build_client().expect("client");
+        let cancel = AtomicBool::new(false);
+
+        let err = install_dictation_entry(&entry, &dir.0, &client, &cancel, |_, _, _| {})
+            .expect_err("unsafe entry must fail");
+        assert!(matches!(err, DownloadError::InvalidEntry(_)));
+        assert!(!dir.0.join("../escape.bin").exists());
+    }
+
+    #[test]
+    #[ignore = "downloads 74 MB from Hugging Face; run with --ignored"]
+    fn live_download_tiny_en_from_hugging_face() {
+        let catalog_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(crate::dictation::catalog::CATALOG_FILE_NAME);
+        let (catalog, _) =
+            crate::dictation::catalog::DictationCatalog::load(&catalog_path).expect("catalog");
+        let entry = catalog.find("tiny.en").expect("tiny.en").clone();
+        let dir = TempDir::new("live-dictation");
+
+        let client = build_client().expect("client");
+        let cancel = AtomicBool::new(false);
+        let outcome =
+            install_dictation_entry(&entry, &dir.0, &client, &cancel, |state, done, total| {
+                if state == STATE_DOWNLOADING && done % (16 * 1024 * 1024) < CHUNK_BYTES as u64 {
+                    println!("downloaded {done}/{total}");
+                }
+            })
+            .expect("live download");
+
+        assert!(!outcome.already_installed);
+        let model = dir.0.join("ggml-tiny.en.bin");
+        assert_eq!(
+            fs::metadata(&model).expect("model metadata").len(),
+            77_704_715
+        );
+        assert!(!part_path(&model).exists());
     }
 
     #[test]
