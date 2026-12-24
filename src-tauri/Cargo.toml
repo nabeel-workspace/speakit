@@ -1,6 +1,6 @@
 [package]
 name = "speakit"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 rust-version = "1.92"
 description = "Offline tray-only Windows text-to-speech and dictation app powered by Piper and Whisper."

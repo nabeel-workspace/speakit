@@ -313,3 +313,7 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Default input:** Windows default microphone; no picker in v1. Audio is mixed to mono, resampled to 16 kHz in memory, capped at 120 s, never saved to disk. No new audio crate (`rodio` 0.23.0 `recording` feature is already available).
 - **Config:** new fields `dictation_hotkey` (default `Ctrl+Alt+D`) and `dictation_model` (default `base.en`). Missing fields default without warnings so existing `config.json` files need no migration.
 - **Not logged:** dictated audio and transcript text are never logged; only sample counts, durations and transcript length.
+- **Engine logging:** `whisper_rs::install_logging_hooks()` is called before the first model load so whisper.cpp does not print decoded tokens to stderr (verified silent on a live transcription).
+- **Capture gate:** the speech gate requires at least 250 ms of audio and an overall RMS of 0.003 or more; shorter or quieter clips show "No speech detected" without loading Whisper or touching the clipboard. Linear interpolation resamples the default device rate to 16 kHz.
+- **HUD timing:** "Transcribingâ€¦" stays until the worker answers; "Inserted" shows for 1 s; error labels keep the existing 1.8 s duration. Error texts are the six messages listed in ADR 0005.
+- **Installer size (measured 2026-12-24):** 0.11.0 is **36,066,502 B** (34.40 MiB), under the 40 MiB gate. SHA-256 `315C4A14E52FCEC881A87F341CD53956D9182B38B0883C4CC632E6DF31C7B5DC`.
