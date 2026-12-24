@@ -90,7 +90,9 @@
       rafId = 0;
       return;
     }
-    drawWave(now / 1000);
+    if (!wave.hidden) {
+      drawWave(now / 1000);
+    }
     rafId = requestAnimationFrame(frame);
   }
 
@@ -129,14 +131,22 @@
     clearTimers();
     const nextMode = typeof payload?.mode === "string" ? payload.mode : "pending";
     const message = typeof payload?.message === "string" ? payload.message : "";
-    const isError = nextMode === "error" && message.length > 0;
+    let labelText = "";
+    if (nextMode === "error") {
+      labelText = message;
+    } else if (nextMode === "transcribing") {
+      labelText = "Transcribing…";
+    } else if (nextMode === "inserted") {
+      labelText = "Inserted";
+    }
+    const showsLabel = labelText.length > 0;
     const duration = Number(payload?.durationMs) > 0 ? Number(payload.durationMs) : null;
 
     mode = nextMode;
-    wave.hidden = isError;
-    label.hidden = !isError;
-    label.textContent = isError ? message : "";
-    ensureVisible(nextMode === "pending");
+    wave.hidden = showsLabel;
+    label.hidden = !showsLabel;
+    label.textContent = labelText;
+    ensureVisible(nextMode === "pending" || nextMode === "listening");
 
     if (duration !== null) {
       leaveTimer = setTimeout(beginLeave, Math.max(0, duration - FADE_OUT_MS));

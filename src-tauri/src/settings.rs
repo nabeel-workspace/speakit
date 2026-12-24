@@ -1,7 +1,7 @@
-use crate::app::{register_global_hotkey, SpeechRuntime};
+use crate::app::{register_dictation_hotkey, register_global_hotkey, SpeechRuntime};
 use crate::catalog::{CatalogVoice, VoiceCatalog};
 use crate::config::{self, Config, Theme};
-use crate::dictation::catalog::DictationCatalog;
+use crate::dictation::catalog::{DictationCatalog, DictationModelView};
 use crate::platform;
 use crate::speech::LiveSettings;
 use crate::voices::{self, VoiceInfo};
@@ -59,6 +59,10 @@ pub struct SettingsView {
     pub catalog: Vec<CatalogVoice>,
     pub voices_dir: String,
     pub config_path: String,
+    pub dictation_hotkey: String,
+    pub dictation_model: String,
+    pub dictation_models: Vec<DictationModelView>,
+    pub dictation_models_dir: String,
 }
 
 impl SettingsView {
@@ -68,6 +72,8 @@ impl SettingsView {
         voices: Vec<VoiceInfo>,
         catalog: Vec<CatalogVoice>,
         voices_dir: &Path,
+        dictation_models: Vec<DictationModelView>,
+        dictation_models_dir: &Path,
     ) -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -82,6 +88,10 @@ impl SettingsView {
             catalog,
             voices_dir: voices_dir.display().to_string(),
             config_path: config_path.display().to_string(),
+            dictation_hotkey: config.dictation_hotkey.clone(),
+            dictation_model: config.dictation_model.clone(),
+            dictation_models,
+            dictation_models_dir: dictation_models_dir.display().to_string(),
         }
     }
 }
@@ -105,9 +115,11 @@ pub struct SettingsInput {
     pub beep: bool,
     pub theme: String,
     pub voice_model_path: String,
+    pub dictation_hotkey: String,
+    pub dictation_model: String,
 }
 
-/// Settings that passed validation, with a trimmed hotkey.
+/// Settings that passed validation, with trimmed hotkeys.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidatedSettings {
     pub hotkey: String,
@@ -117,6 +129,8 @@ pub struct ValidatedSettings {
     pub beep: bool,
     pub theme: Theme,
     pub voice_model_path: String,
+    pub dictation_hotkey: String,
+    pub dictation_model: String,
 }
 
 /// Validate every field before anything is persisted or re-registered.
@@ -130,6 +144,33 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
     }
     if !has_modifier(&hotkey) {
         return Err("Hotkey needs at least one modifier: Ctrl, Alt, Shift or Super.".to_string());
+    }
+
+    let dictation_hotkey = input.dictation_hotkey.trim().to_string();
+    if dictation_hotkey.is_empty() {
+        return Err("Dictation hotkey cannot be empty.".to_string());
+    }
+    if !config::is_valid_hotkey(&dictation_hotkey) {
+        return Err(
+            "Dictation hotkey is not valid. Use a combination like Ctrl+Alt+D.".to_string(),
+        );
+    }
+    if !has_modifier(&dictation_hotkey) {
+        return Err(
+            "Dictation hotkey needs at least one modifier: Ctrl, Alt, Shift or Super.".to_string(),
+        );
+    }
+    let read_shortcut =
+        Shortcut::from_str(&hotkey).map_err(|err| format!("Hotkey is not valid: {err}"))?;
+    let dictation_shortcut = Shortcut::from_str(&dictation_hotkey)
+        .map_err(|err| format!("Dictation hotkey is not valid: {err}"))?;
+    if read_shortcut == dictation_shortcut {
+        return Err("Read and dictation hotkeys must be different.".to_string());
+    }
+
+    let dictation_model = input.dictation_model.trim().to_string();
+    if !crate::dictation::catalog::is_valid_model_id(&dictation_model) {
+        return Err("Choose a dictation model from the list.".to_string());
     }
 
     if !input.speed.is_finite() || !(config::MIN_SPEED..=config::MAX_SPEED).contains(&input.speed) {
@@ -172,6 +213,8 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
         beep: input.beep,
         theme,
         voice_model_path: voice_path.to_string_lossy().into_owned(),
+        dictation_hotkey,
+        dictation_model,
     })
 }
 
@@ -243,12 +286,15 @@ pub fn open_window(app: &AppHandle) -> Result<(), String> {
 fn collect_view(state: &AppSettings, config: &Config) -> SettingsView {
     let voices = voices::collect_voices(&state.voice_dirs, Path::new(&config.voice_model_path));
     let catalog = state.catalog.views(&state.voices_dir);
+    let dictation_models = state.dictation_catalog.views(&state.models_dir);
     SettingsView::from_config(
         config,
         &state.config_path,
         voices,
         catalog,
         &state.voices_dir,
+        dictation_models,
+        &state.models_dir,
     )
 }
 
@@ -296,18 +342,22 @@ pub async fn preview_voice(
 /// address.
 #[tauri::command]
 pub fn open_link(state: State<'_, AppSettings>, url: String) -> Result<(), String> {
-    if !is_allowed_link(&state.catalog, &url) {
+    if !is_allowed_link(&state.catalog, &state.dictation_catalog, &url) {
         return Err("That link is not part of SpeakIt.".to_string());
     }
     platform::open_url(&url)
 }
 
-fn is_allowed_link(catalog: &VoiceCatalog, url: &str) -> bool {
+fn is_allowed_link(catalog: &VoiceCatalog, dictation: &DictationCatalog, url: &str) -> bool {
     PROJECT_LINKS.contains(&url)
         || catalog
             .entries()
             .iter()
             .any(|entry| entry.homepage == url || entry.license_url.as_deref() == Some(url))
+        || dictation
+            .entries()
+            .iter()
+            .any(|entry| entry.homepage == url)
 }
 
 /// Make an installed voice the saved voice, without a restart.
@@ -386,6 +436,10 @@ pub fn save_settings(
     input: SettingsInput,
 ) -> Result<SettingsView, String> {
     let validated = validate_input(&input)?;
+    let Some(model_entry) = state.dictation_catalog.find(&validated.dictation_model) else {
+        return Err("That dictation model is not available.".to_string());
+    };
+    let dictation_model = model_entry.id.clone();
 
     let mut config = state
         .config
@@ -397,11 +451,18 @@ pub fn save_settings(
     let new_shortcut = Shortcut::from_str(&validated.hotkey)
         .map_err(|err| format!("Hotkey is not valid: {err}"))?;
     let hotkey_changed = old_shortcut != new_shortcut;
+
+    let old_dictation_shortcut = Shortcut::from_str(&config.dictation_hotkey)
+        .map_err(|err| format!("Current dictation hotkey is invalid: {err}"))?;
+    let new_dictation_shortcut = Shortcut::from_str(&validated.dictation_hotkey)
+        .map_err(|err| format!("Dictation hotkey is not valid: {err}"))?;
+    let dictation_hotkey_changed = old_dictation_shortcut != new_dictation_shortcut;
+
     let old_voice = config.voice_model_path.clone();
     let voice_changed = !same_voice_path(&old_voice, &validated.voice_model_path);
 
-    // Register the new hotkey while the old one still works, so a conflict
-    // leaves the app unchanged.
+    // Register each new hotkey while its old one still works, so a conflict
+    // leaves the app unchanged. Roll back any new registration on failure.
     if hotkey_changed {
         register_global_hotkey(&app, &validated.hotkey).map_err(|err| {
             format!(
@@ -410,41 +471,57 @@ pub fn save_settings(
             )
         })?;
     }
+    if dictation_hotkey_changed {
+        if let Err(err) = register_dictation_hotkey(&app, &validated.dictation_hotkey) {
+            if hotkey_changed {
+                let _ = app.global_shortcut().unregister(new_shortcut);
+            }
+            return Err(format!(
+                "Could not register {} ({err}). The previous dictation hotkey is still active.",
+                validated.dictation_hotkey
+            ));
+        }
+    }
 
     let mut voice_switched = false;
     let mut engine_started = false;
     if voice_changed {
-        match request_voice_change(runtime.inner(), PathBuf::from(&validated.voice_model_path)) {
-            Ok(Some(rx)) => match wait_for_voice_result(rx, "Voice switch") {
-                Ok(()) => voice_switched = true,
-                Err(err) => {
-                    if hotkey_changed {
-                        let _ = app.global_shortcut().unregister(new_shortcut);
+        let voice_change_result =
+            match request_voice_change(runtime.inner(), PathBuf::from(&validated.voice_model_path))
+            {
+                Ok(Some(rx)) => match wait_for_voice_result(rx, "Voice switch") {
+                    Ok(()) => {
+                        voice_switched = true;
+                        Ok(())
                     }
-                    return Err(err);
-                }
-            },
-            Ok(None) => {
-                // No engine is running yet (common after a first-run download).
-                // Start it now so the chosen voice applies without a restart.
-                if let Err(err) = crate::app::start_speech_runtime(
-                    &app,
-                    state.inner(),
-                    PathBuf::from(&validated.voice_model_path),
-                ) {
-                    if hotkey_changed {
-                        let _ = app.global_shortcut().unregister(new_shortcut);
+                    Err(err) => Err(err),
+                },
+                Ok(None) => {
+                    // No engine is running yet (common after a first-run download).
+                    // Start it now so the chosen voice applies without a restart.
+                    match crate::app::start_speech_runtime(
+                        &app,
+                        state.inner(),
+                        PathBuf::from(&validated.voice_model_path),
+                    ) {
+                        Ok(()) => {
+                            engine_started = true;
+                            Ok(())
+                        }
+                        Err(err) => Err(err),
                     }
-                    return Err(err);
                 }
-                engine_started = true;
+                Err(err) => Err(err),
+            };
+
+        if let Err(err) = voice_change_result {
+            if hotkey_changed {
+                let _ = app.global_shortcut().unregister(new_shortcut);
             }
-            Err(err) => {
-                if hotkey_changed {
-                    let _ = app.global_shortcut().unregister(new_shortcut);
-                }
-                return Err(err);
+            if dictation_hotkey_changed {
+                let _ = app.global_shortcut().unregister(new_dictation_shortcut);
             }
+            return Err(err);
         }
     }
 
@@ -456,12 +533,17 @@ pub fn save_settings(
     updated.beep = validated.beep;
     updated.theme = validated.theme;
     updated.voice_model_path = validated.voice_model_path;
+    updated.dictation_hotkey = validated.dictation_hotkey;
+    updated.dictation_model = dictation_model;
 
     if let Err(err) = config::save_to_path(&state.config_path, &updated) {
-        // The old shortcut was never unregistered, so dropping the new one is
-        // enough to leave the previous hotkey working.
+        // The old shortcuts were never unregistered, so dropping the new ones
+        // is enough to leave the previous hotkeys working.
         if hotkey_changed {
             let _ = app.global_shortcut().unregister(new_shortcut);
+        }
+        if dictation_hotkey_changed {
+            let _ = app.global_shortcut().unregister(new_dictation_shortcut);
         }
         if voice_switched {
             if let Ok(Some(rx)) = request_voice_change(runtime.inner(), PathBuf::from(&old_voice)) {
@@ -482,6 +564,14 @@ pub fn save_settings(
     if hotkey_changed {
         if let Err(err) = app.global_shortcut().unregister(old_shortcut) {
             tracing::warn!(error = %err, "Failed to unregister the previous hotkey");
+        }
+    }
+    if dictation_hotkey_changed {
+        if let Err(err) = app.global_shortcut().unregister(old_dictation_shortcut) {
+            tracing::warn!(
+                error = %err,
+                "Failed to unregister the previous dictation hotkey"
+            );
         }
     }
 
@@ -505,6 +595,8 @@ pub fn save_settings(
         beep = updated.beep,
         theme = updated.theme.as_str(),
         voice = %updated.voice_model_path,
+        dictation_hotkey = %updated.dictation_hotkey,
+        dictation_model = %updated.dictation_model,
         "Settings saved"
     );
 
@@ -588,7 +680,17 @@ mod tests {
             beep: true,
             theme: "system".to_string(),
             voice_model_path: test_voice().to_string_lossy().into_owned(),
+            dictation_hotkey: "Ctrl+Alt+D".to_string(),
+            dictation_model: "base.en".to_string(),
         }
+    }
+
+    fn dictation_catalog() -> DictationCatalog {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(crate::dictation::catalog::CATALOG_FILE_NAME);
+        DictationCatalog::load(&path)
+            .expect("shipped dictation catalog loads")
+            .0
     }
 
     #[test]
@@ -596,6 +698,8 @@ mod tests {
         let validated =
             validate_input(&input("  Ctrl+Alt+R  ", 1.0, 1.0, 20_000)).expect("valid settings");
         assert_eq!(validated.hotkey, "Ctrl+Alt+R");
+        assert_eq!(validated.dictation_hotkey, "Ctrl+Alt+D");
+        assert_eq!(validated.dictation_model, "base.en");
         assert_eq!(validated.speed, 1.0);
         assert_eq!(validated.volume, 1.0);
         assert_eq!(validated.max_chars, 20_000);
@@ -605,6 +709,39 @@ mod tests {
             validated.voice_model_path,
             test_voice().display().to_string()
         );
+    }
+
+    #[test]
+    fn validates_dictation_hotkey_and_model_choice() {
+        let mut settings = input("Ctrl+Alt+R", 1.0, 1.0, 100);
+        settings.dictation_hotkey = "  Ctrl+Shift+Space  ".to_string();
+        settings.dictation_model = " tiny.en ".to_string();
+        let validated = validate_input(&settings).expect("valid dictation settings");
+        assert_eq!(validated.dictation_hotkey, "Ctrl+Shift+Space");
+        assert_eq!(validated.dictation_model, "tiny.en");
+
+        for hotkey in ["", "   ", "Ctrl+NotAKey", "D", "Alt"] {
+            settings.dictation_hotkey = hotkey.to_string();
+            assert!(
+                validate_input(&settings).is_err(),
+                "'{hotkey}' should be rejected as a dictation hotkey"
+            );
+        }
+
+        settings.dictation_hotkey = "Ctrl+Alt+R".to_string();
+        assert_eq!(
+            validate_input(&settings),
+            Err("Read and dictation hotkeys must be different.".to_string())
+        );
+
+        settings.dictation_hotkey = "Ctrl+Alt+D".to_string();
+        for model in ["", "../base.en", "base en", ".hidden"] {
+            settings.dictation_model = model.to_string();
+            assert!(
+                validate_input(&settings).is_err(),
+                "'{model}' should be rejected as a dictation model"
+            );
+        }
     }
 
     #[test]
@@ -702,9 +839,20 @@ mod tests {
     #[test]
     fn allows_only_project_and_catalog_links() {
         let catalog = VoiceCatalog::default();
+        let dictation = dictation_catalog();
 
         for url in PROJECT_LINKS {
-            assert!(is_allowed_link(&catalog, url), "{url} should be allowed");
+            assert!(
+                is_allowed_link(&catalog, &dictation, url),
+                "{url} should be allowed"
+            );
+        }
+        for entry in dictation.entries() {
+            assert!(
+                is_allowed_link(&catalog, &dictation, &entry.homepage),
+                "{} should be allowed",
+                entry.homepage
+            );
         }
 
         for url in [
@@ -713,7 +861,10 @@ mod tests {
             "https://github.com/nabeel-workspace/speakit/releases",
             "",
         ] {
-            assert!(!is_allowed_link(&catalog, url), "{url} should be rejected");
+            assert!(
+                !is_allowed_link(&catalog, &dictation, url),
+                "{url} should be rejected"
+            );
         }
     }
 }

@@ -16,6 +16,8 @@ pub const MAX_VOLUME: f64 = 1.5;
 pub const DEFAULT_MAX_CHARS: usize = 20_000;
 pub const DEFAULT_BEEP: bool = true;
 pub const DEFAULT_THEME: Theme = Theme::System;
+pub const DEFAULT_DICTATION_HOTKEY: &str = "Ctrl+Alt+D";
+pub const DEFAULT_DICTATION_MODEL: &str = "base.en";
 
 /// Window colour theme chosen in the Appearance view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -59,6 +61,8 @@ pub struct Config {
     pub max_chars: usize,
     pub beep: bool,
     pub theme: Theme,
+    pub dictation_hotkey: String,
+    pub dictation_model: String,
 }
 
 /// Result of loading and validating `config.json`.
@@ -80,6 +84,8 @@ impl Config {
             max_chars: DEFAULT_MAX_CHARS,
             beep: DEFAULT_BEEP,
             theme: DEFAULT_THEME,
+            dictation_hotkey: DEFAULT_DICTATION_HOTKEY.to_string(),
+            dictation_model: DEFAULT_DICTATION_MODEL.to_string(),
         }
     }
 
@@ -285,6 +291,38 @@ pub fn load_or_create(
         }
     }
 
+    // Missing dictation fields keep their defaults silently so old config
+    // files need no migration.
+    if let Some(val) = map.get("dictation_hotkey") {
+        match val.as_str() {
+            Some(s) if is_valid_hotkey(s) => {
+                config.dictation_hotkey = s.trim().to_string();
+            }
+            _ => {
+                let msg = format!(
+                    "Invalid 'dictation_hotkey' in config.json; using default '{DEFAULT_DICTATION_HOTKEY}'"
+                );
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    }
+
+    if let Some(val) = map.get("dictation_model") {
+        match val.as_str() {
+            Some(s) if crate::dictation::catalog::is_valid_model_id(s.trim()) => {
+                config.dictation_model = s.trim().to_string();
+            }
+            _ => {
+                let msg = format!(
+                    "Invalid 'dictation_model' in config.json; using default '{DEFAULT_DICTATION_MODEL}'"
+                );
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    }
+
     Ok(ConfigLoadOutcome {
         config,
         warnings,
@@ -397,6 +435,42 @@ mod tests {
         assert_eq!(outcome.config.max_chars, 5000);
         assert!(!outcome.config.beep);
         assert_eq!(outcome.config.theme, Theme::Dark);
+        assert_eq!(outcome.config.dictation_hotkey, DEFAULT_DICTATION_HOTKEY);
+        assert_eq!(outcome.config.dictation_model, DEFAULT_DICTATION_MODEL);
+    }
+
+    #[test]
+    fn dictation_fields_load_and_invalid_values_fall_back() {
+        let dir = TempDirGuard::new("dictation_fields");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": default_voice.to_string_lossy(),
+            "speed": 1.0,
+            "volume": 1.0,
+            "max_chars": 20000,
+            "dictation_hotkey": "Ctrl+Shift+Space",
+            "dictation_model": "tiny.en"
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert!(outcome.warnings.is_empty());
+        assert_eq!(outcome.config.dictation_hotkey, "Ctrl+Shift+Space");
+        assert_eq!(outcome.config.dictation_model, "tiny.en");
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": default_voice.to_string_lossy(),
+            "dictation_hotkey": "NotAKey+???",
+            "dictation_model": "../escape"
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.warnings.len(), 2);
+        assert_eq!(outcome.config.dictation_hotkey, DEFAULT_DICTATION_HOTKEY);
+        assert_eq!(outcome.config.dictation_model, DEFAULT_DICTATION_MODEL);
     }
 
     #[test]

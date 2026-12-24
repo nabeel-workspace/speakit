@@ -247,6 +247,12 @@ fn check_url(field: &str, url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// True when `value` is a syntactically valid dictation model id
+/// (letters, digits, dashes, underscores and dots, not starting with a dot).
+pub fn is_valid_model_id(value: &str) -> bool {
+    is_identifier(value)
+}
+
 fn is_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64

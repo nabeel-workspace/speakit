@@ -11,6 +11,9 @@ const CLIPBOARD_RETRY_GAP: Duration = Duration::from_millis(50);
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(300);
 const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const CLIPBOARD_POLL_TIMEOUT: Duration = Duration::from_millis(500);
+/// Time the foreground app gets to consume the transcript before the original
+/// clipboard text is put back.
+pub const PASTE_SETTLE: Duration = Duration::from_millis(200);
 
 /// Physical work area and DPI scale of a monitor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,13 +91,43 @@ pub trait ClipboardBackend {
     fn set_text(&mut self, text: &str) -> Result<(), ClipboardError>;
 }
 
-/// Abstract keyboard simulation interface for Flow 1 steps 4 and 7.
+/// Abstract keyboard simulation interface for Flow 1 steps 4 and 7 and
+/// dictation insertion.
 pub trait KeySimulator {
     /// Wait until hotkey modifier keys are released, up to `max_wait`.
     fn wait_modifiers_released(&mut self, max_wait: Duration);
 
     /// Simulate `Ctrl+C` in the active foreground window.
     fn send_copy(&mut self) -> Result<(), String>;
+
+    /// Simulate `Ctrl+V` in the active foreground window.
+    fn send_paste(&mut self) -> Result<(), String>;
+}
+
+/// Failure modes while inserting dictated text at the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsertError {
+    ClipboardBusy,
+    InsertFailed(String),
+}
+
+/// Platform-agnostic interface for pasting dictation text at the cursor.
+pub trait TextInserter {
+    fn insert_text(&mut self, text: &str) -> Result<(), InsertError>;
+}
+
+/// Create the platform `TextInserter` implementation.
+pub fn create_text_inserter() -> Result<Box<dyn TextInserter>, InsertError> {
+    #[cfg(target_os = "windows")]
+    {
+        Ok(Box::new(windows::WindowsTextInserter::new()?))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(InsertError::InsertFailed(
+            "Text insertion is only supported on Windows in v1".to_string(),
+        ))
+    }
 }
 
 /// Result of reading the current text selection.
@@ -219,6 +252,69 @@ where
     capture_res
 }
 
+/// Paste `text` at the active cursor: save the clipboard text, write the
+/// transcript, send `Ctrl+V`, let the target app consume it, then restore the
+/// clipboard. Empty text never touches the clipboard or the target app.
+///
+/// Restore runs even when the paste fails. Text-only v1: non-text clipboard
+/// content is replaced by empty text on restore.
+pub fn insert_text_with<C, K, S>(
+    clipboard: &mut C,
+    keys: &mut K,
+    text: &str,
+    mut sleep: S,
+) -> Result<(), InsertError>
+where
+    C: ClipboardBackend,
+    K: KeySimulator,
+    S: FnMut(Duration),
+{
+    if text.is_empty() {
+        return Ok(());
+    }
+
+    keys.wait_modifiers_released(MODIFIER_RELEASE_TIMEOUT);
+
+    let saved_clipboard = match retry_clipboard_op(|| clipboard.get_text(), &mut sleep) {
+        Ok(maybe_text) => {
+            if maybe_text.is_none() {
+                tracing::warn!("Clipboard is empty or holds non-text data; v1 restores text only");
+            }
+            maybe_text
+        }
+        Err(ClipboardError::Busy(err)) => {
+            tracing::error!(error = %err, "Clipboard busy while saving contents for dictation");
+            return Err(InsertError::ClipboardBusy);
+        }
+        Err(ClipboardError::Other(err)) => {
+            return Err(InsertError::InsertFailed(err));
+        }
+    };
+
+    if let Err(err) = retry_clipboard_op(|| clipboard.set_text(text), &mut sleep) {
+        return Err(match err {
+            ClipboardError::Busy(msg) => {
+                tracing::error!(error = %msg, "Clipboard busy while writing the transcript");
+                InsertError::ClipboardBusy
+            }
+            ClipboardError::Other(msg) => InsertError::InsertFailed(msg),
+        });
+    }
+
+    let paste_result = keys.send_paste();
+    if paste_result.is_ok() {
+        sleep(PASTE_SETTLE);
+    }
+
+    // Always restore the saved clipboard text, even when the paste failed.
+    let restore_text = saved_clipboard.as_deref().unwrap_or("");
+    if let Err(err) = retry_clipboard_op(|| clipboard.set_text(restore_text), &mut sleep) {
+        tracing::error!(?err, "Failed to restore clipboard after dictation insert");
+    }
+
+    paste_result.map_err(InsertError::InsertFailed)
+}
+
 fn poll_for_selection<C, S>(
     clipboard: &mut C,
     marker: &str,
@@ -313,7 +409,9 @@ mod tests {
     struct FakeKeys {
         clipboard: FakeClipboard,
         copy_writes: Option<String>,
+        paste_failure: Option<String>,
         waited_for_release: bool,
+        pasted: bool,
     }
 
     impl FakeKeys {
@@ -321,7 +419,19 @@ mod tests {
             Self {
                 clipboard,
                 copy_writes: copy_writes.map(str::to_string),
+                paste_failure: None,
                 waited_for_release: false,
+                pasted: false,
+            }
+        }
+
+        fn failing_paste(clipboard: FakeClipboard, message: &str) -> Self {
+            Self {
+                clipboard,
+                copy_writes: None,
+                paste_failure: Some(message.to_string()),
+                waited_for_release: false,
+                pasted: false,
             }
         }
     }
@@ -335,6 +445,14 @@ mod tests {
             if let Some(selected) = self.copy_writes.clone() {
                 self.clipboard.inner.borrow_mut().current = Some(selected);
             }
+            Ok(())
+        }
+
+        fn send_paste(&mut self) -> Result<(), String> {
+            if let Some(message) = self.paste_failure.clone() {
+                return Err(message);
+            }
+            self.pasted = true;
             Ok(())
         }
     }
@@ -422,5 +540,127 @@ mod tests {
         let res = capture_selection_with(&mut cb, &mut keys, |_| {});
         assert_eq!(res, Ok(SelectionOutcome::Text("Copied text".to_string())));
         assert_eq!(cb.inner.borrow().current.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn insert_pastes_and_restores_the_clipboard() {
+        let mut cb = FakeClipboard::new(Some("original clipboard"));
+        let mut keys = FakeKeys::new(cb.clone(), None);
+        let mut slept = Vec::new();
+
+        let res = insert_text_with(&mut cb, &mut keys, "Hello dictated world.", |delay| {
+            slept.push(delay)
+        });
+
+        assert_eq!(res, Ok(()));
+        assert!(keys.waited_for_release);
+        assert!(keys.pasted);
+        assert_eq!(
+            cb.inner.borrow().set_history,
+            vec!["Hello dictated world.", "original clipboard"]
+        );
+        assert_eq!(
+            cb.inner.borrow().current.as_deref(),
+            Some("original clipboard")
+        );
+        assert!(slept.contains(&PASTE_SETTLE));
+    }
+
+    #[test]
+    fn insert_restores_the_clipboard_when_paste_fails() {
+        let mut cb = FakeClipboard::new(Some("keep me"));
+        let mut keys = FakeKeys::failing_paste(cb.clone(), "paste was blocked");
+
+        let res = insert_text_with(&mut cb, &mut keys, "Hello.", |_| {});
+
+        assert_eq!(
+            res,
+            Err(InsertError::InsertFailed("paste was blocked".to_string()))
+        );
+        assert_eq!(cb.inner.borrow().set_history, vec!["Hello.", "keep me"]);
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some("keep me"));
+    }
+
+    #[test]
+    fn busy_clipboard_does_not_paste_the_transcript() {
+        let mut cb = FakeClipboard::new(Some("keep me"));
+        {
+            let mut state = cb.inner.borrow_mut();
+            for i in 0..4 {
+                state
+                    .get_failures
+                    .push_back(ClipboardError::Busy(format!("locked {i}")));
+            }
+        }
+        let mut keys = FakeKeys::new(cb.clone(), None);
+
+        let res = insert_text_with(&mut cb, &mut keys, "Hello.", |_| {});
+
+        assert_eq!(res, Err(InsertError::ClipboardBusy));
+        assert!(!keys.pasted);
+        assert!(cb.inner.borrow().set_history.is_empty());
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some("keep me"));
+    }
+
+    #[test]
+    fn busy_clipboard_while_writing_leaves_the_clipboard_untouched() {
+        let mut cb = FakeClipboard::new(Some("keep me"));
+        {
+            let mut state = cb.inner.borrow_mut();
+            for i in 0..4 {
+                state
+                    .set_failures
+                    .push_back(ClipboardError::Busy(format!("locked {i}")));
+            }
+        }
+        let mut keys = FakeKeys::new(cb.clone(), None);
+
+        let res = insert_text_with(&mut cb, &mut keys, "Hello.", |_| {});
+
+        assert_eq!(res, Err(InsertError::ClipboardBusy));
+        assert!(!keys.pasted);
+        assert!(cb.inner.borrow().set_history.is_empty());
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some("keep me"));
+    }
+
+    #[test]
+    fn insert_restores_non_text_clipboard_as_empty_text() {
+        let mut cb = FakeClipboard::new(None);
+        let mut keys = FakeKeys::new(cb.clone(), None);
+
+        let res = insert_text_with(&mut cb, &mut keys, "Dictated text", |_| {});
+
+        assert_eq!(res, Ok(()));
+        assert_eq!(cb.inner.borrow().set_history, vec!["Dictated text", ""]);
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn empty_insert_never_touches_the_clipboard_or_keys() {
+        let mut cb = FakeClipboard::new(Some("keep me"));
+        let mut keys = FakeKeys::new(cb.clone(), None);
+
+        let res = insert_text_with(&mut cb, &mut keys, "", |_| {});
+
+        assert_eq!(res, Ok(()));
+        assert!(!keys.waited_for_release);
+        assert!(!keys.pasted);
+        assert!(cb.inner.borrow().set_history.is_empty());
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some("keep me"));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    #[ignore = "pastes into the foreground window; set SPEAKIT_LIVE_INSERT_TEXT and run the test binary directly"]
+    fn live_insert_text_at_the_cursor() {
+        let text = std::env::var("SPEAKIT_LIVE_INSERT_TEXT").expect("SPEAKIT_LIVE_INSERT_TEXT");
+        let title = std::env::var("SPEAKIT_LIVE_INSERT_TITLE")
+            .unwrap_or_else(|_| "SpeakIt insert target".to_string());
+        assert!(
+            crate::platform::windows::focus_test_window(&title),
+            "could not focus a window titled {title:?}; nothing was pasted"
+        );
+        let mut inserter = create_text_inserter().expect("text inserter");
+        inserter.insert_text(&text).expect("insert at cursor");
     }
 }

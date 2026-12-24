@@ -28,8 +28,8 @@
     ],
     "publisher": "SpeakIt contributors",
     "copyright": "Copyright (c) 2026 SpeakIt contributors",
-    "shortDescription": "Read selected text aloud in an offline voice.",
-    "longDescription": "SpeakIt is a tray app for Windows. Select text in any app, press a hotkey, and hear it in a Piper voice. Voices run offline after a one-time download.",
+    "shortDescription": "Read selected text aloud and dictate speech to text offline.",
+    "longDescription": "SpeakIt is a tray app for Windows. Select text in any app and press a hotkey to hear it in a Piper voice, or hold a key, speak and release to dictate at the cursor with a local Whisper model. Voices and dictation models run offline after a one-time download.",
     "category": "Productivity",
     "resources": [
       "voices-catalog.json",

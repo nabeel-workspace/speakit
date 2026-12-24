@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta
       name="description"
-      content="SpeakIt settings: offline text-to-speech for Windows."
+      content="SpeakIt settings: offline text-to-speech and dictation for Windows."
     />
     <title>SpeakIt Settings</title>
     <script>
@@ -36,11 +36,11 @@
             <h1>SpeakIt</h1>
             <span id="app-version" class="version"></span>
           </div>
-          <p>Select text, press your hotkey, hear it.</p>
+          <p>Select text to hear it, or hold a key to dictate.</p>
         </div>
         <span
           class="offline"
-          title="No telemetry. Reads use no network after a voice download."
+          title="No telemetry. Reads and dictation stay offline after a download."
           >Offline</span
         >
       </header>
@@ -62,6 +62,13 @@
               <circle cx="8" cy="17" r="2.1" />
             </svg>
             <span>Reading</span>
+          </button>
+          <button type="button" class="nav-item" data-page="dictation">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <rect x="9" y="3" width="6" height="11" rx="3" />
+              <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" />
+            </svg>
+            <span>Dictation</span>
           </button>
           <button type="button" class="nav-item" data-page="voices">
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -85,7 +92,7 @@
             <span>About</span>
           </button>
 
-          <p class="sidebar-note">Reads stay offline.<br />No telemetry, ever.</p>
+          <p class="sidebar-note">Reads and dictation stay offline.<br />No telemetry, ever.</p>
         </nav>
 
         <form id="settings-form" novalidate>
@@ -178,6 +185,64 @@
                   <input type="checkbox" id="beep" />
                   <span>Beep before and after reading aloud</span>
                 </label>
+              </section>
+            </section>
+
+            <section class="view" id="view-dictation" aria-labelledby="dictation-heading" hidden>
+              <div class="view-head">
+                <div>
+                  <h2 id="dictation-heading">Dictation</h2>
+                  <p>Hold a key, speak and release to write at the cursor.</p>
+                </div>
+                <span id="dictation-summary" class="tag tag-muted">Download needed</span>
+              </div>
+
+              <section class="panel">
+                <h3 class="panel-title">Hold-to-talk hotkey</h3>
+                <div class="hotkey-row">
+                  <output
+                    id="dictation-hotkey-display"
+                    class="hotkey"
+                    aria-labelledby="dictation-heading"
+                    aria-describedby="dictation-hotkey-hint"
+                  ></output>
+                  <button type="button" id="dictation-record-btn" class="btn">Record</button>
+                </div>
+                <p id="dictation-hotkey-hint" class="hint">
+                  Click Record, then press a combination with at least one modifier. Esc
+                  cancels. Hold it while you speak.
+                </p>
+              </section>
+
+              <section class="panel">
+                <div class="panel-heading-row">
+                  <div>
+                    <h3 class="panel-title">Models</h3>
+                    <p class="hint panel-intro">
+                      English models download once, then dictation runs offline. Pick the
+                      model to use, then Save changes.
+                    </p>
+                  </div>
+                </div>
+                <ul id="dictation-model-list" class="catalog"></ul>
+                <p class="hint">
+                  Downloads never start on their own. Audio is kept in memory only and
+                  never sent anywhere.
+                </p>
+              </section>
+
+              <section class="panel">
+                <h3 class="panel-title">How dictation works</h3>
+                <ol class="steps">
+                  <li>Put the cursor where the text should go.</li>
+                  <li>Hold your dictation hotkey and speak.</li>
+                  <li>Release the hotkey. The text is pasted at the cursor and your clipboard
+                    is put back.</li>
+                </ol>
+                <p class="hint">
+                  The first dictation after launch loads the model into memory; later
+                  ones start faster. Press a hotkey while a dictation is running to ignore it.
+                </p>
               </section>
             </section>
 
@@ -287,9 +352,10 @@
 
                   <h3 class="panel-title">Privacy</h3>
                   <p class="privacy-note">
-                    Selected text is read through the clipboard and is never logged
-                    or sent. Reads stay offline after a voice download, and the voice
-                    catalog is the only network use.
+                    Selected text and dictated audio stay on this PC. Their text and audio
+                    are never logged or sent. Dictation runs locally after its model
+                    download, and the voice and dictation model catalogs are the only
+                    network use.
                   </p>
 
                   <div class="divider" role="presentation"></div>
@@ -303,6 +369,10 @@
                     <div>
                       <dt>Voices</dt>
                       <dd id="voices-path" class="mono">%APPDATA%\SpeakIt\voices</dd>
+                    </div>
+                    <div>
+                      <dt>Dictation models</dt>
+                      <dd id="models-path" class="mono">%APPDATA%\SpeakIt\models</dd>
                     </div>
                   </dl>
                 </section>

@@ -123,3 +123,19 @@ Rules for every phase: plan first and list assumptions before code. Run `cargo f
   - fmt, clippy, test and build pass.
 - **Report back:** installer size, per-voice download sizes, the download states, the test list, and the offline check.
 - **Commit:** `feat: on-demand voice catalog and download (#15)`
+
+## Phase 13: Built-in offline voice dictation
+- **Goal:** hold a hotkey, speak, release, and have the text pasted at the cursor with a local Whisper model; no other dictation app needed. See ADR 0005 and issue #32.
+- **Tasks:**
+  1. Add `whisper-rs` 0.16.0 (CPU only) and the build-only LLVM/MSVC/SDK environment script for local builds, CI and release scripts.
+  2. Add `dictation-models.json` (`base.en`, `tiny.en`) and a dictation catalog with validation, views and installed-path lookup.
+  3. Download dictation models on demand through the existing `DownloadManager` (`dictation-model-progress`), startup/exit `.part` cleanup, nothing automatic.
+  4. Capture the default microphone in memory via `rodio`, mix to mono, resample to 16 kHz, cap at 120 s, gate short/silent clips.
+  5. Add `TranscriptionEngine` + Whisper worker with lazy cached model, then a hold-to-talk runtime that drives the HUD (`listening`, `transcribing`, `inserted`, `error`).
+  6. Insert transcripts through clipboard save, `Ctrl+V`, settle and restore, with tests for busy, failure, non-text and empty paths.
+  7. Add the Dictation settings view (hotkey recorder, model cards, download/cancel/retry, how-it-works), validate both hotkeys and the model id in `save_settings`, and update the About privacy note and paths.
+  8. Update docs, third-party notices and README; run all gates and release a new installer within the 40 MiB gate.
+- **Files likely touched:** `docs/`, `THIRD_PARTY_NOTICES.md`, `README.md`, `scripts/build-env.ps1`, `scripts/build-installer.ps1`, `scripts/release.ps1`, `.github/workflows/ci.yml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src-tauri/dictation-models.json`, `src-tauri/src/dictation/`, `src-tauri/src/download.rs`, `src-tauri/src/platform/`, `src-tauri/src/config.rs`, `src-tauri/src/hud.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/app.rs`, `dist/`.
+- **Done when:** with a downloaded model, holding the hotkey and speaking inserts the transcript at the cursor and restores the clipboard; short/silent audio, missing model, clipboard busy and paste failure each show the right HUD message without touching the target; the dictation hotkey/model survive a restart; save rejects an invalid or duplicate hotkey; fmt, clippy, test and build pass; the archived installer is ≤ 40 MiB.
+- **Report back:** model sizes and download states, dictation errors tested live, test list, installer size, offline check.
+- **Commit:** `feat: built-in offline voice dictation (#32)`

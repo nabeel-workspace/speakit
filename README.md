@@ -1,8 +1,10 @@
 # SpeakIt
 
-SpeakIt reads selected text aloud on Windows. Select text in any app, press a
-hotkey, and hear it in an offline Piper voice. It lives in the tray, has one
-small settings window, and sends no data anywhere.
+SpeakIt reads selected text aloud and dictates speech to text on Windows. Select
+text in any app and press a hotkey to hear it in an offline Piper voice, or hold
+a key, speak, and release to write the transcript at the cursor with a local
+Whisper model. It lives in the tray, has one small settings window, and sends no
+data anywhere after downloads.
 
 ## Install
 
@@ -11,7 +13,8 @@ small settings window, and sends no data anywhere.
 2. Run the installer. It installs for the current user and needs no admin
    rights.
 3. SpeakIt starts and opens Settings. Pick a voice, listen to a sample, then
-   click **Download**. The voice download is the only network use.
+   click **Download**. Download a dictation model from the **Dictation** view
+   when you want dictation. Downloads are the only network use.
 
 Requires Windows 10 or 11, x64.
 
@@ -22,16 +25,23 @@ Requires Windows 10 or 11, x64.
 - A small waveform pill appears at the top of the active monitor on each
   hotkey press. It follows the monitor where you are working, including
   multi-monitor setups with different scaling.
+- **Dictation** — put the cursor where the text should go, hold **Ctrl+Alt+D**,
+  speak, and release. The transcript is pasted at the cursor and the clipboard
+  is put back. Pick the model to use (Base for accuracy, Tiny for speed) and
+  download it here; nothing downloads on its own.
 - Double-click the tray icon, use **Settings…** in the tray menu, or start
   SpeakIt again from the desktop or Start menu to open Settings.
 - Closing Settings hides it. SpeakIt keeps running in the tray.
 
 ## Settings
 
-The window has a sidebar with five views:
+The window has a sidebar with six views:
 
 - **Hotkey** — click **Record**, then press a combination with at least one
   modifier (`Ctrl`, `Alt`, `Shift`, `Super`). Esc cancels.
+- **Dictation** — the hold-to-talk hotkey (same recorder rules, different from
+  the read hotkey), model cards for the English whisper models with download,
+  cancel and retry, and a short how-it-works note.
 - **Reading** — speed from `0.5` to `2.0`, volume from `0%` to `150%`, the max
   character limit (longer selections are cut at the last sentence before the
   limit), and the beep before and after each read.
@@ -39,9 +49,9 @@ The window has a sidebar with five views:
   to pick up files added by hand, or **Preview** a voice before using it.
 - **Appearance** — **System** follows the Windows app theme, or pin **Light** or
   **Dark**. The window changes as you pick; **Save** keeps it.
-- **About** — the version, a privacy note, the config and voices paths, and
-  links to the source, issue tracker, licence, third-party notices and security
-  policy.
+- **About** — the version, a privacy note, the config, voices and models paths,
+  and links to the source, issue tracker, licence, third-party notices and
+  security policy.
 
 Changes stay unsaved until you click **Save changes** (or press `Ctrl+S`).
 **Cancel** or `Esc` closes the window and discards them. Switching views or
@@ -66,18 +76,37 @@ Saved settings are written to `%APPDATA%\SpeakIt\config.json` and apply at
 once: a new hotkey works without a restart, speed, volume and max characters
 apply to the next read, and a new voice starts loading before the old one
 stops. If the new hotkey is already used by another app, or the new voice
-cannot load, nothing is saved and the previous hotkey and voice keep working.
+cannot load, nothing is saved and the previous hotkey, dictation hotkey and
+voice keep working.
+
+## Dictation
+
+Dictation uses a local Whisper model from `%APPDATA%\SpeakIt\models`. Both
+models are English only and download on request from the Dictation view; the
+chosen model loads on the first dictation and stays in memory, and audio is
+kept in memory only — never written to disk or sent anywhere. Hold the
+dictation hotkey (default `Ctrl+Alt+D`) while you speak, up to 120 seconds, and
+release to transcribe. The text is inserted at the cursor through the clipboard
+(the previous clipboard text is put back afterward), so non-text clipboard
+contents such as images are not preserved — the same text-only limit as reading
+selected text. A press while a dictation is still recording or transcribing is
+ignored.
 
 ## Privacy
 
 - Selected text is read through the clipboard and is never logged or sent.
-- Logs hold the text length only.
-- Reads are fully offline after a voice download.
-- Settings and logs stay in `%APPDATA%\SpeakIt`.
+- Dictated audio is processed locally and is never logged, sent or written to
+  disk. Transcripts are not logged; logs hold lengths and timings only.
+- Reads and dictation are fully offline after their model downloads.
+- Settings, logs, voices and dictation models stay in `%APPDATA%\SpeakIt`.
 
 ## Build from source
 
-Requirements: Rust stable, Node.js 18 or newer, Python 3.9 or newer.
+Requirements: Rust stable, Node.js 18 or newer, Python 3.9 or newer. Building
+the dictation engine on Windows also needs LLVM/libclang and the Visual Studio
+C++ build tools with the Windows SDK (bindgen reads the MSVC and SDK headers).
+`scripts/build-env.ps1` finds LLVM and those headers and sets the variables
+Cargo needs; it is not needed at runtime.
 
 Run all commands from `src-tauri/`:
 
@@ -148,5 +177,5 @@ change. By taking part you agree to the
 ## Licence
 
 The SpeakIt source is [MIT licensed](LICENSE). Bundled components, including
-the Piper runtime (GPL-3.0), keep their own licences. See
+the Piper runtime (GPL-3.0) and whisper.cpp (MIT), keep their own licences. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

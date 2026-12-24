@@ -1,6 +1,7 @@
 use crate::platform::{
-    capture_selection_with, sleep_fn_default, ClipboardBackend, ClipboardError, KeySimulator,
-    MonitorArea, SelectionError, SelectionOutcome, SelectionReader,
+    capture_selection_with, insert_text_with, sleep_fn_default, ClipboardBackend, ClipboardError,
+    InsertError, KeySimulator, MonitorArea, SelectionError, SelectionOutcome, SelectionReader,
+    TextInserter,
 };
 use arboard::{Clipboard, Error as ArboardError};
 use enigo::{
@@ -52,6 +53,16 @@ struct MonitorInfo {
 unsafe extern "system" {
     fn GetAsyncKeyState(vkey: i32) -> i16;
     fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    #[cfg(test)]
+    fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+    #[cfg(test)]
+    fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
+    #[cfg(test)]
+    fn GetWindowRect(hwnd: *mut std::ffi::c_void, rect: *mut Rect) -> i32;
+    #[cfg(test)]
+    fn SetCursorPos(x: i32, y: i32) -> i32;
+    #[cfg(test)]
+    fn mouse_event(flags: u32, dx: u32, dy: u32, data: u32, extra: usize);
     fn MonitorFromWindow(hwnd: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
     fn MonitorFromPoint(pt: Point, flags: u32) -> *mut std::ffi::c_void;
     fn GetCursorPos(pt: *mut Point) -> i32;
@@ -195,6 +206,44 @@ pub fn configure_hidden_process(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Focus a visible window by title for the live insertion test by clicking its
+/// centre, then report whether it became the foreground window.
+#[cfg(test)]
+pub(crate) fn focus_test_window(title: &str) -> bool {
+    let target = wide(title);
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), target.as_ptr());
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return false;
+        }
+        SetCursorPos((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        std::thread::sleep(Duration::from_millis(100));
+        mouse_event(0x0002, 0, 0, 0, 0); // left button down
+        std::thread::sleep(Duration::from_millis(40));
+        mouse_event(0x0004, 0, 0, 0, 0); // left button up
+        SetForegroundWindow(hwnd);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(800) {
+            if GetForegroundWindow() == hwnd {
+                // Let the target app process the click and focus its control.
+                std::thread::sleep(Duration::from_millis(250));
+                return GetForegroundWindow() == hwnd;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        false
+    }
+}
+
 /// Case-insensitive key for comparing Windows paths.
 pub fn path_key(path: &Path) -> String {
     path.to_string_lossy().to_ascii_lowercase()
@@ -214,9 +263,9 @@ struct ArboardClipboard {
 }
 
 impl ArboardClipboard {
-    fn new() -> Result<Self, SelectionError> {
+    fn new() -> Result<Self, ClipboardError> {
         let inner = Clipboard::new()
-            .map_err(|err| SelectionError::Other(format!("Failed to open clipboard: {err}")))?;
+            .map_err(|err| ClipboardError::Other(format!("Failed to open clipboard: {err}")))?;
         Ok(Self { inner })
     }
 }
@@ -225,6 +274,12 @@ fn map_arboard_error(err: ArboardError) -> ClipboardError {
     match err {
         ArboardError::ClipboardOccupied => ClipboardError::Busy(err.to_string()),
         other => ClipboardError::Other(other.to_string()),
+    }
+}
+
+fn clipboard_error_message(err: ClipboardError) -> String {
+    match err {
+        ClipboardError::Busy(message) | ClipboardError::Other(message) => message,
     }
 }
 
@@ -247,11 +302,21 @@ struct EnigoKeySimulator {
 }
 
 impl EnigoKeySimulator {
-    fn new() -> Result<Self, SelectionError> {
-        let enigo = Enigo::new(&Settings::default()).map_err(|err| {
-            SelectionError::Other(format!("Failed to init input simulator: {err}"))
-        })?;
+    fn new() -> Result<Self, String> {
+        let enigo = Enigo::new(&Settings::default())
+            .map_err(|err| format!("Failed to init input simulator: {err}"))?;
         Ok(Self { enigo })
+    }
+
+    fn send_ctrl_key(&mut self, key: Key, label: &str) -> Result<(), String> {
+        self.enigo
+            .key(Key::Control, Press)
+            .map_err(|err| format!("Failed pressing Control: {err}"))?;
+        let click_res = self.enigo.key(key, Click);
+        let rel_res = self.enigo.key(Key::Control, Release);
+        click_res.map_err(|err| format!("Failed clicking {label}: {err}"))?;
+        rel_res.map_err(|err| format!("Failed releasing Control: {err}"))?;
+        Ok(())
     }
 }
 
@@ -264,14 +329,11 @@ impl KeySimulator for EnigoKeySimulator {
     }
 
     fn send_copy(&mut self) -> Result<(), String> {
-        self.enigo
-            .key(Key::Control, Press)
-            .map_err(|err| format!("Failed pressing Control: {err}"))?;
-        let click_res = self.enigo.key(Key::C, Click);
-        let rel_res = self.enigo.key(Key::Control, Release);
-        click_res.map_err(|err| format!("Failed clicking C: {err}"))?;
-        rel_res.map_err(|err| format!("Failed releasing Control: {err}"))?;
-        Ok(())
+        self.send_ctrl_key(Key::C, "C")
+    }
+
+    fn send_paste(&mut self) -> Result<(), String> {
+        self.send_ctrl_key(Key::V, "V")
     }
 }
 
@@ -285,8 +347,9 @@ impl WindowsSelectionReader {
     /// Construct a new Windows selection reader.
     pub fn new() -> Result<Self, SelectionError> {
         Ok(Self {
-            clipboard: ArboardClipboard::new()?,
-            keys: EnigoKeySimulator::new()?,
+            clipboard: ArboardClipboard::new()
+                .map_err(|err| SelectionError::Other(clipboard_error_message(err)))?,
+            keys: EnigoKeySimulator::new().map_err(SelectionError::Other)?,
         })
     }
 }
@@ -294,5 +357,29 @@ impl WindowsSelectionReader {
 impl SelectionReader for WindowsSelectionReader {
     fn read_selection(&mut self) -> Result<SelectionOutcome, SelectionError> {
         capture_selection_with(&mut self.clipboard, &mut self.keys, sleep_fn_default)
+    }
+}
+
+/// Windows implementation of `TextInserter` using `arboard` and `enigo`.
+pub struct WindowsTextInserter {
+    clipboard: ArboardClipboard,
+    keys: EnigoKeySimulator,
+}
+
+impl WindowsTextInserter {
+    /// Construct a new Windows text inserter.
+    pub fn new() -> Result<Self, InsertError> {
+        let clipboard = ArboardClipboard::new().map_err(|err| match err {
+            ClipboardError::Busy(_) => InsertError::ClipboardBusy,
+            ClipboardError::Other(message) => InsertError::InsertFailed(message),
+        })?;
+        let keys = EnigoKeySimulator::new().map_err(InsertError::InsertFailed)?;
+        Ok(Self { clipboard, keys })
+    }
+}
+
+impl TextInserter for WindowsTextInserter {
+    fn insert_text(&mut self, text: &str) -> Result<(), InsertError> {
+        insert_text_with(&mut self.clipboard, &mut self.keys, text, sleep_fn_default)
     }
 }

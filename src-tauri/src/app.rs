@@ -1032,6 +1032,31 @@ pub(crate) fn register_global_hotkey(app: &AppHandle, hotkey_str: &str) -> Resul
     Ok(())
 }
 
+pub(crate) fn register_dictation_hotkey(app: &AppHandle, hotkey_str: &str) -> Result<(), String> {
+    let shortcut =
+        Shortcut::from_str(hotkey_str).map_err(|err| format!("Invalid dictation hotkey: {err}"))?;
+
+    app.global_shortcut()
+        .on_shortcut(shortcut, |app_handle, _shortcut, event| {
+            if let Some(state) =
+                app_handle.try_state::<Mutex<Option<dictation::runtime::DictationRuntime>>>()
+            {
+                if let Ok(guard) = state.lock() {
+                    if let Some(runtime) = guard.as_ref() {
+                        match event.state {
+                            ShortcutState::Pressed => runtime.handle_pressed(),
+                            ShortcutState::Released => runtime.handle_released(),
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(|err| format!("Could not register dictation hotkey: {err}"))?;
+
+    tracing::info!(hotkey = hotkey_str, "Dictation hotkey registered");
+    Ok(())
+}
+
 /// Start the speech engine for `model_path` after a voice is installed.
 ///
 /// Used when the app started with no voice and the user downloads or picks
@@ -1127,7 +1152,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
             };
 
-            let hotkey_str = loaded_cfg.hotkey.clone();
             let live = Arc::new(Mutex::new(LiveSettings::new(
                 loaded_cfg.piper_length_scale(),
                 loaded_cfg.volume as f32,
@@ -1320,9 +1344,31 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             };
             app.manage(Mutex::new(runtime));
 
+            let dictation_runtime = match dictation::runtime::DictationRuntime::start(
+                app.handle().clone(),
+                Arc::clone(&hud),
+            ) {
+                Ok(runtime) => Some(runtime),
+                Err(err) => {
+                    tracing::error!(error = %err, "Failed to start dictation runtime");
+                    notify_user(app.handle(), "Dictation unavailable");
+                    None
+                }
+            };
+            app.manage(Mutex::new(dictation_runtime));
+
+            let hotkey_str = loaded_cfg.hotkey.clone();
+            let dictation_hotkey_str = loaded_cfg.dictation_hotkey.clone();
             if let Err(err) = register_global_hotkey(app.handle(), &hotkey_str) {
                 tracing::error!(error = %err, "Failed to register global hotkey");
                 notify_user(app.handle(), "Hotkey in use: change it in Settings");
+            }
+            if let Err(err) = register_dictation_hotkey(app.handle(), &dictation_hotkey_str) {
+                tracing::error!(error = %err, "Failed to register dictation hotkey");
+                notify_user(
+                    app.handle(),
+                    "Dictation hotkey in use: change it in Settings",
+                );
             }
 
             // Every launch is a user launch (no autostart), so open Settings:
@@ -1363,6 +1409,15 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
             }
             if let Some(state) = app_handle.try_state::<Mutex<Option<SpeechRuntime>>>() {
+                if let Ok(mut guard) = state.lock() {
+                    if let Some(mut runtime) = guard.take() {
+                        runtime.shutdown();
+                    }
+                }
+            }
+            if let Some(state) =
+                app_handle.try_state::<Mutex<Option<dictation::runtime::DictationRuntime>>>()
+            {
                 if let Ok(mut guard) = state.lock() {
                     if let Some(mut runtime) = guard.take() {
                         runtime.shutdown();
