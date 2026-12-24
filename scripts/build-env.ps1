@@ -170,10 +170,10 @@ if (-not $sdkInclude) {
 }
 
 $clangArgs = @('--target=x86_64-pc-windows-msvc', ('-isystem "{0}"' -f $msvcInclude))
-foreach ($part in @('ucrt', 'shared', 'um', 'winrt', 'cppwinrt')) {
-    $dir = Join-Path $sdkInclude $part
-    if (Test-Path -LiteralPath $dir) {
-        $clangArgs += ('-isystem "{0}"' -f $dir)
+foreach ($sdkPart in @('ucrt', 'shared', 'um', 'winrt', 'cppwinrt')) {
+    $sdkPartDir = Join-Path $sdkInclude $sdkPart
+    if (Test-Path -LiteralPath $sdkPartDir) {
+        $clangArgs += ('-isystem "{0}"' -f $sdkPartDir)
     }
 }
 $clangArgsLine = $clangArgs -join ' '
