@@ -53,7 +53,7 @@
   };
 
   const DEFAULT_HINT =
-    "Click Record, then press a combination with at least one modifier. Esc cancels.";
+    "Select text, press this to hear it. Click Record, then press a combination with at least one modifier. Esc cancels.";
   const DICTATION_HINT =
     "Click Record, then press a combination with at least one modifier. Esc cancels. Hold it while you speak.";
   const MAX_CHARS_MESSAGE =
@@ -906,7 +906,7 @@
       const count = installedVoices.length;
       setStatus(
         count === 0
-          ? "No voices found. Add a model and its sidecar, then Rescan."
+          ? "No voices found. Add a model and its sidecar, then Rescan voices."
           : `Found ${count} voice${count === 1 ? "" : "s"}.`,
         count === 0 ? "error" : "ok",
       );
@@ -914,7 +914,7 @@
       setStatus(errorText(err), "error");
     } finally {
       els.refreshVoicesBtn.disabled = false;
-      els.refreshVoicesBtn.textContent = "Rescan";
+      els.refreshVoicesBtn.textContent = "Rescan voices";
     }
   }
 
@@ -997,7 +997,7 @@
 
       if (!didInitialView) {
         didInitialView = true;
-        showPage(hasUsableVoice(view) ? "hotkey" : "voices");
+        showPage(hasUsableVoice(view) ? "general" : "reading");
       }
     } catch (err) {
       setStatus(errorText(err), "error");
@@ -1227,7 +1227,7 @@
     }
 
     if (!currentVoicePath) {
-      showPage("voices");
+      showPage("reading");
       setStatus("Choose a voice before saving.", "error");
       return;
     }
