@@ -6,6 +6,7 @@
 //! skipped and reported, so one bad edit never hides the rest of the list.
 //! Nothing here touches the network.
 
+use crate::catalog_common::{self, CatalogEntrySpec};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -144,55 +145,8 @@ impl DictationCatalog {
     /// Returns the valid entries plus one message per skipped entry. A broken
     /// JSON document or a missing `models` array is a hard error.
     pub fn parse(raw: &str) -> Result<(Self, Vec<String>), String> {
-        let document: serde_json::Value =
-            serde_json::from_str(raw).map_err(|err| format!("Invalid JSON: {err}"))?;
-        let models = document
-            .get("models")
-            .and_then(|value| value.as_array())
-            .ok_or_else(|| "Missing \"models\" array".to_string())?;
-
-        let mut entries: Vec<DictationModelEntry> = Vec::new();
-        let mut warnings: Vec<String> = Vec::new();
-        let mut seen_ids: Vec<String> = Vec::new();
-        let mut seen_file_names: Vec<String> = Vec::new();
-
-        for (index, value) in models.iter().enumerate() {
-            let entry: DictationModelEntry = match serde_json::from_value(value.clone()) {
-                Ok(entry) => entry,
-                Err(err) => {
-                    warnings.push(format!(
-                        "entry {index} is not a valid dictation model: {err}"
-                    ));
-                    continue;
-                }
-            };
-
-            if let Err(reason) = validate_entry(&entry) {
-                warnings.push(format!("{}: {reason}", label(&entry, index)));
-                continue;
-            }
-
-            let id_key = entry.id.to_ascii_lowercase();
-            if seen_ids.contains(&id_key) {
-                warnings.push(format!("{}: duplicate id", label(&entry, index)));
-                continue;
-            }
-
-            let file_key = entry.file_name.to_ascii_lowercase();
-            if seen_file_names.contains(&file_key) {
-                warnings.push(format!(
-                    "{}: duplicate model file name {}",
-                    label(&entry, index),
-                    entry.file_name
-                ));
-                continue;
-            }
-
-            seen_ids.push(id_key);
-            seen_file_names.push(file_key);
-            entries.push(entry);
-        }
-
+        let (entries, warnings) =
+            catalog_common::parse_catalog::<DictationModelEntry>(raw, "models", "dictation model")?;
         Ok((Self { entries }, warnings))
     }
 
@@ -204,17 +158,23 @@ impl DictationCatalog {
     }
 }
 
-fn label(entry: &DictationModelEntry, index: usize) -> String {
-    if entry.id.trim().is_empty() {
-        format!("entry {index}")
-    } else {
-        entry.id.clone()
+impl CatalogEntrySpec for DictationModelEntry {
+    fn validate_entry(&self) -> Result<(), String> {
+        validate_entry(self)
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn file_name(&self) -> Option<String> {
+        Some(self.file_name.clone())
     }
 }
 
 /// Check one entry against ADR 0005.
 pub fn validate_entry(entry: &DictationModelEntry) -> Result<(), String> {
-    if !is_identifier(&entry.id) {
+    if !catalog_common::is_model_identifier(&entry.id) {
         return Err("id must use letters, digits, dashes and underscores".to_string());
     }
     if entry.name.trim().is_empty() || entry.name.chars().count() > 60 {
@@ -223,17 +183,17 @@ pub fn validate_entry(entry: &DictationModelEntry) -> Result<(), String> {
     if entry.description.trim().is_empty() || entry.description.chars().count() > 200 {
         return Err("description must be 1 to 200 characters".to_string());
     }
-    if !is_safe_file_name(&entry.file_name) || !entry.file_name.ends_with(".bin") {
+    if !catalog_common::is_safe_file_name(&entry.file_name) || !entry.file_name.ends_with(".bin") {
         return Err("file_name must be a safe .bin file name".to_string());
     }
     if entry.size_bytes == 0 {
         return Err("size_bytes must be greater than zero".to_string());
     }
 
-    check_url("url", &entry.url)?;
-    check_url("homepage", &entry.homepage)?;
-    let url_name =
-        file_name_from_url(&entry.url).ok_or_else(|| "url has no usable file name".to_string())?;
+    catalog_common::check_url("url", &entry.url)?;
+    catalog_common::check_url("homepage", &entry.homepage)?;
+    let url_name = catalog_common::file_name_from_url(&entry.url)
+        .ok_or_else(|| "url has no usable file name".to_string())?;
     if url_name != entry.file_name {
         return Err(format!(
             "url file name {url_name} does not match {}",
@@ -241,7 +201,7 @@ pub fn validate_entry(entry: &DictationModelEntry) -> Result<(), String> {
         ));
     }
 
-    if !is_sha256(&entry.sha256) {
+    if !catalog_common::is_sha256(&entry.sha256) {
         return Err("sha256 must be 64 hex characters".to_string());
     }
     if entry.license.trim().is_empty() || entry.license.chars().count() > 60 {
@@ -251,56 +211,10 @@ pub fn validate_entry(entry: &DictationModelEntry) -> Result<(), String> {
     Ok(())
 }
 
-fn file_name_from_url(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    let path = match rest.find(['?', '#']) {
-        Some(cut) => &rest[..cut],
-        None => rest,
-    };
-    let segment = path.rsplit('/').next()?;
-    is_safe_file_name(segment).then(|| segment.to_string())
-}
-
-fn is_safe_file_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-}
-
-fn check_url(field: &str, url: &str) -> Result<(), String> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| format!("{field} must start with https://"))?;
-    let host = rest.split('/').next().unwrap_or_default();
-    if host.is_empty() || !host.contains('.') {
-        return Err(format!("{field} has no host"));
-    }
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(format!("{field} must not contain spaces"));
-    }
-    Ok(())
-}
-
 /// True when `value` is a syntactically valid dictation model id
 /// (letters, digits, dashes, underscores and dots, not starting with a dot).
 pub fn is_valid_model_id(value: &str) -> bool {
-    is_identifier(value)
-}
-
-fn is_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && !value.starts_with('.')
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
+    catalog_common::is_model_identifier(value)
 }
 
 #[cfg(test)]

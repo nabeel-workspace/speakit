@@ -74,6 +74,30 @@ enum SpeechCmd {
     Shutdown,
 }
 
+/// Shared handles used by the speech worker and its command helpers.
+struct SpeechContext {
+    app: AppHandle,
+    tray: TrayIcon,
+    hud: Arc<Hud>,
+    player: Arc<AudioPlayer>,
+    state: Arc<Mutex<SpeechState>>,
+    active_source: Arc<Mutex<Option<SpeakingSource>>>,
+    switch_pending: Arc<AtomicBool>,
+    queue: Arc<Mutex<VecDeque<String>>>,
+    engine_failed: Arc<AtomicBool>,
+}
+
+/// Borrowed handles used while capturing one selection on its own thread.
+struct CaptureContext<'a> {
+    app: &'a AppHandle,
+    tray: &'a TrayIcon,
+    hud: &'a Hud,
+    state: &'a Arc<Mutex<SpeechState>>,
+    tooltip_epoch: &'a Arc<AtomicU64>,
+    switch_pending: &'a Arc<AtomicBool>,
+    tx: &'a Sender<SpeechCmd>,
+}
+
 pub(crate) struct SpeechRuntime {
     tx: Sender<SpeechCmd>,
     player: Arc<AudioPlayer>,
@@ -101,43 +125,30 @@ impl SpeechRuntime {
         hud: Arc<Hud>,
     ) -> Result<Self, String> {
         let player = Arc::new(AudioPlayer::new()?);
-        let player_worker = Arc::clone(&player);
         let state = Arc::new(Mutex::new(SpeechState::Idle));
-        let state_worker = Arc::clone(&state);
         let active_source = Arc::new(Mutex::new(None));
-        let active_source_worker = Arc::clone(&active_source);
         let switch_pending = Arc::new(AtomicBool::new(false));
-        let switch_pending_worker = Arc::clone(&switch_pending);
         let queue = Arc::new(Mutex::new(VecDeque::new()));
-        let queue_worker = Arc::clone(&queue);
         let tooltip_epoch = Arc::new(AtomicU64::new(0));
         let capture_in_progress = Arc::new(AtomicBool::new(false));
         let engine_failed = Arc::new(AtomicBool::new(false));
-        let engine_failed_worker = Arc::clone(&engine_failed);
         let (tx, rx) = mpsc::channel::<SpeechCmd>();
 
-        let app_worker = app.clone();
-        let tray_worker = tray.clone();
-        let hud_worker = Arc::clone(&hud);
+        let ctx = SpeechContext {
+            app: app.clone(),
+            tray: tray.clone(),
+            hud: Arc::clone(&hud),
+            player: Arc::clone(&player),
+            state: Arc::clone(&state),
+            active_source: Arc::clone(&active_source),
+            switch_pending: Arc::clone(&switch_pending),
+            queue: Arc::clone(&queue),
+            engine_failed: Arc::clone(&engine_failed),
+        };
         let worker = thread::Builder::new()
             .name("speakit-speech".to_string())
             .spawn(move || {
-                run_speech_worker(
-                    app_worker,
-                    tray_worker,
-                    hud_worker,
-                    python_exe,
-                    python_path,
-                    model_path,
-                    live,
-                    player_worker,
-                    state_worker,
-                    active_source_worker,
-                    switch_pending_worker,
-                    queue_worker,
-                    engine_failed_worker,
-                    rx,
-                );
+                run_speech_worker(ctx, python_exe, python_path, model_path, live, rx);
             })
             .map_err(|err| format!("Failed to spawn speech thread: {err}"))?;
 
@@ -201,7 +212,7 @@ impl SpeechRuntime {
         }
         let stop_ms = self.player.stop();
         set_idle_state(&self.app, &self.state, &self.tray, &self.active_source);
-        tracing::info!(stop_ms, "Playback stopped and queue cleared");
+        tracing::info!(stop_ms, "Read stopped and queue cleared");
         stop_ms
     }
 
@@ -285,17 +296,16 @@ impl SpeechRuntime {
         if let Err(err) = thread::Builder::new()
             .name("speakit-capture".to_string())
             .spawn(move || {
-                run_selection_capture(
-                    &app,
-                    &tray,
-                    &hud,
-                    &state,
-                    &tooltip_epoch,
-                    &switch_pending,
-                    &tx,
-                    hotkey_pressed_at,
-                    interrupted,
-                );
+                let ctx = CaptureContext {
+                    app: &app,
+                    tray: &tray,
+                    hud: &hud,
+                    state: &state,
+                    tooltip_epoch: &tooltip_epoch,
+                    switch_pending: &switch_pending,
+                    tx: &tx,
+                };
+                run_selection_capture(&ctx, hotkey_pressed_at, interrupted);
                 capture_flag.store(false, Ordering::Release);
             })
         {
@@ -359,15 +369,8 @@ fn decide_after_capture(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_selection_capture(
-    app: &AppHandle,
-    tray: &TrayIcon,
-    hud: &Hud,
-    state: &Arc<Mutex<SpeechState>>,
-    tooltip_epoch: &Arc<AtomicU64>,
-    switch_pending: &Arc<AtomicBool>,
-    tx: &Sender<SpeechCmd>,
+    ctx: &CaptureContext<'_>,
     hotkey_pressed_at: Instant,
     interrupted: Option<String>,
 ) {
@@ -375,7 +378,7 @@ fn run_selection_capture(
         Ok(r) => r,
         Err(err) => {
             tracing::error!(?err, "Failed to initialize selection reader");
-            hud.show_error("Selection failed");
+            ctx.hud.show_error("Selection failed");
             return;
         }
     };
@@ -393,18 +396,18 @@ fn run_selection_capture(
             if is_switch {
                 // Set before the worker can see the command, so a press in the
                 // gap before `stream_text` marks the app as speaking is ignored.
-                switch_pending.store(true, Ordering::Release);
+                ctx.switch_pending.store(true, Ordering::Release);
             }
-            if let Err(err) = tx.send(SpeechCmd::SpeakText {
+            if let Err(err) = ctx.tx.send(SpeechCmd::SpeakText {
                 text,
                 started_at: hotkey_pressed_at,
             }) {
                 if is_switch {
-                    switch_pending.store(false, Ordering::Release);
+                    ctx.switch_pending.store(false, Ordering::Release);
                 }
                 tracing::error!(error = %err, "Failed to send captured text to speech worker");
-                notify_user(app, "Voice engine stopped");
-                hud.show_error("Voice engine stopped");
+                notify_user(ctx.app, "Voice engine stopped");
+                ctx.hud.show_error("Voice engine stopped");
             }
         }
         CaptureAction::StayStopped { text_len } => {
@@ -412,21 +415,33 @@ fn run_selection_capture(
                 Some(text_len) => tracing::info!(text_len, "Same selection; staying stopped"),
                 None => tracing::info!("No text selected; staying stopped"),
             }
-            hud.show_brief_stop();
+            ctx.hud.show_brief_stop();
         }
         CaptureAction::NoTextSelected => {
             tracing::info!("No text selected");
-            show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "No text selected");
-            hud.show_error("No text selected");
+            show_temp_tooltip_detached(
+                ctx.app,
+                ctx.tray,
+                ctx.state,
+                ctx.tooltip_epoch,
+                "No text selected",
+            );
+            ctx.hud.show_error("No text selected");
         }
         CaptureAction::ClipboardBusy => {
             tracing::error!("Clipboard busy");
-            show_temp_tooltip_detached(app, tray, state, tooltip_epoch, "Clipboard busy");
-            hud.show_error("Clipboard busy");
+            show_temp_tooltip_detached(
+                ctx.app,
+                ctx.tray,
+                ctx.state,
+                ctx.tooltip_epoch,
+                "Clipboard busy",
+            );
+            ctx.hud.show_error("Clipboard busy");
         }
         CaptureAction::LogFailure(err) => {
             tracing::error!(error = %err, "Selection capture failed");
-            hud.show_error("Selection failed");
+            ctx.hud.show_error("Selection failed");
         }
     }
 }
@@ -525,21 +540,12 @@ fn active_source_snapshot(
     active_source.lock().ok().and_then(|guard| guard.clone())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_speech_worker(
-    app: AppHandle,
-    tray: TrayIcon,
-    hud: Arc<Hud>,
+    ctx: SpeechContext,
     python_exe: PathBuf,
     python_path: Option<PathBuf>,
     model_path: PathBuf,
     live: Arc<Mutex<LiveSettings>>,
-    player: Arc<AudioPlayer>,
-    state: Arc<Mutex<SpeechState>>,
-    active_source: Arc<Mutex<Option<SpeakingSource>>>,
-    switch_pending: Arc<AtomicBool>,
-    queue: Arc<Mutex<VecDeque<String>>>,
-    engine_failed: Arc<AtomicBool>,
     rx: Receiver<SpeechCmd>,
 ) {
     let engine =
@@ -547,8 +553,8 @@ fn run_speech_worker(
             Ok(engine) => engine,
             Err(err) => {
                 tracing::error!(error = %err, "Voice engine stopped");
-                engine_failed.store(true, Ordering::Release);
-                notify_user(&app, "Voice engine stopped");
+                ctx.engine_failed.store(true, Ordering::Release);
+                notify_user(&ctx.app, "Voice engine stopped");
                 return;
             }
         };
@@ -575,16 +581,8 @@ fn run_speech_worker(
                 };
 
                 stream_text(
-                    &app,
-                    &tray,
-                    &hud,
+                    &ctx,
                     &mut supervisor,
-                    &player,
-                    &state,
-                    &active_source,
-                    &switch_pending,
-                    &queue,
-                    &engine_failed,
                     &text,
                     max_chars,
                     options,
@@ -594,13 +592,7 @@ fn run_speech_worker(
             }
             Ok(SpeechCmd::ChangeVoice { path, reply }) => {
                 let result = change_voice(
-                    &app,
-                    &tray,
-                    &player,
-                    &state,
-                    &active_source,
-                    &queue,
-                    &engine_failed,
+                    &ctx,
                     &python_exe,
                     python_path.as_deref(),
                     &mut supervisor,
@@ -613,13 +605,7 @@ fn run_speech_worker(
             }
             Ok(SpeechCmd::PreviewVoice { path, reply }) => {
                 let result = preview_voice(
-                    &app,
-                    &tray,
-                    &player,
-                    &state,
-                    &active_source,
-                    &queue,
-                    &engine_failed,
+                    &ctx,
                     &live,
                     &python_exe,
                     python_path.as_deref(),
@@ -635,38 +621,31 @@ fn run_speech_worker(
             }
             Err(RecvTimeoutError::Timeout) => {
                 if !supervisor.check_alive_or_recover(|| {
-                    notify_user(&app, "Voice engine stopped");
+                    notify_user(&ctx.app, "Voice engine stopped");
                 }) {
-                    engine_failed.store(true, Ordering::Release);
+                    ctx.engine_failed.store(true, Ordering::Release);
                 }
             }
         }
     }
 
-    let _ = player.stop();
-    set_idle_state(&app, &state, &tray, &active_source);
+    let _ = ctx.player.stop();
+    set_idle_state(&ctx.app, &ctx.state, &ctx.tray, &ctx.active_source);
     supervisor.shutdown();
 }
 
-#[allow(clippy::too_many_arguments)]
 fn change_voice(
-    app: &AppHandle,
-    tray: &TrayIcon,
-    player: &AudioPlayer,
-    state: &Arc<Mutex<SpeechState>>,
-    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
-    queue: &Arc<Mutex<VecDeque<String>>>,
-    engine_failed: &Arc<AtomicBool>,
+    ctx: &SpeechContext,
     python_exe: &Path,
     python_path: Option<&Path>,
     supervisor: &mut EngineSupervisor,
     path: &Path,
 ) -> Result<(), String> {
-    if let Ok(mut q) = queue.lock() {
+    if let Ok(mut q) = ctx.queue.lock() {
         q.clear();
     }
-    let _ = player.stop();
-    set_idle_state(app, state, tray, active_source);
+    let _ = ctx.player.stop();
+    set_idle_state(&ctx.app, &ctx.state, &ctx.tray, &ctx.active_source);
 
     // Start the new model first. If it cannot load, the old engine is still
     // running and the previous voice remains usable.
@@ -679,20 +658,13 @@ fn change_voice(
 
     supervisor.shutdown();
     *supervisor = EngineSupervisor::new(Box::new(engine));
-    engine_failed.store(false, Ordering::Release);
+    ctx.engine_failed.store(false, Ordering::Release);
     tracing::info!(voice = %path.display(), "Voice switched");
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn preview_voice(
-    app: &AppHandle,
-    tray: &TrayIcon,
-    player: &AudioPlayer,
-    state: &Arc<Mutex<SpeechState>>,
-    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
-    queue: &Arc<Mutex<VecDeque<String>>>,
-    engine_failed: &Arc<AtomicBool>,
+    ctx: &SpeechContext,
     live: &Arc<Mutex<LiveSettings>>,
     python_exe: &Path,
     python_path: Option<&Path>,
@@ -700,26 +672,20 @@ fn preview_voice(
     supervisor: &mut EngineSupervisor,
     path: &Path,
 ) -> Result<(), String> {
-    let options = live.lock().map_or(
-        SpeechOptions {
-            length_scale: 1.0,
-            volume: 1.0,
-        },
-        |settings| settings.options,
-    );
-    let same_voice = same_voice_path(current_model_path, path);
+    let options = preview_options(live);
+    let same_voice = platform::same_path(current_model_path, path);
 
-    if let Ok(mut q) = queue.lock() {
+    if let Ok(mut q) = ctx.queue.lock() {
         q.clear();
     }
-    let _ = player.stop();
-    let gen_id = player.begin_session();
-    set_active_source(active_source, Some(SpeakingSource::Preview));
-    set_speaking_state(app, state, tray, SpeechState::Speaking);
+    let _ = ctx.player.stop();
+    let gen_id = ctx.player.begin_session();
+    set_active_source(&ctx.active_source, Some(SpeakingSource::Preview));
+    set_speaking_state(&ctx.app, &ctx.state, &ctx.tray, SpeechState::Speaking);
 
     let synthesized = if same_voice {
         supervisor.synthesize_with_recovery(PREVIEW_SAMPLE, options, || {
-            notify_user(app, "Voice engine stopped");
+            notify_user(&ctx.app, "Voice engine stopped");
         })
     } else {
         match PiperEngine::start(
@@ -733,7 +699,7 @@ fn preview_voice(
                 result
             }
             Err(err) => {
-                set_idle_state(app, state, tray, active_source);
+                set_idle_state(&ctx.app, &ctx.state, &ctx.tray, &ctx.active_source);
                 return Err(format!("Could not load {}: {err}", path.display()));
             }
         }
@@ -742,46 +708,71 @@ fn preview_voice(
     let segment = match synthesized {
         Ok(segment) => segment,
         Err(err) => {
-            set_idle_state(app, state, tray, active_source);
+            set_idle_state(&ctx.app, &ctx.state, &ctx.tray, &ctx.active_source);
             if same_voice && matches!(err, EngineError::Dead(_)) {
-                engine_failed.store(true, Ordering::Release);
+                ctx.engine_failed.store(true, Ordering::Release);
             }
             return Err(format!("Preview failed: {err}"));
         }
     };
 
-    if player.current_generation() != gen_id {
-        set_idle_state(app, state, tray, active_source);
+    if ctx.player.current_generation() != gen_id {
+        set_idle_state(&ctx.app, &ctx.state, &ctx.tray, &ctx.active_source);
         return Ok(());
     }
 
-    if let Err(err) = player.enqueue(gen_id, segment) {
-        set_idle_state(app, state, tray, active_source);
+    if let Err(err) = ctx.player.enqueue(gen_id, segment) {
+        set_idle_state(&ctx.app, &ctx.state, &ctx.tray, &ctx.active_source);
         return Err(format!("Could not play preview: {err}"));
     }
 
-    player.wait_until_finished(gen_id);
-    set_idle_state(app, state, tray, active_source);
+    ctx.player.wait_until_finished(gen_id);
+    set_idle_state(&ctx.app, &ctx.state, &ctx.tray, &ctx.active_source);
     Ok(())
 }
 
-fn same_voice_path(left: &Path, right: &Path) -> bool {
-    left.to_string_lossy()
-        .eq_ignore_ascii_case(&right.to_string_lossy())
+fn preview_options(live: &Arc<Mutex<LiveSettings>>) -> SpeechOptions {
+    live.lock().map_or(
+        SpeechOptions {
+            length_scale: 1.0,
+            volume: 1.0,
+        },
+        |settings| settings.options,
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Synthesize and play the preview sample with a temporary engine.
+///
+/// Used when the speech runtime is absent, for example when no voice was
+/// selected at startup. The engine is shut down before returning.
+pub(crate) fn preview_without_runtime(
+    python_exe: &Path,
+    python_path: Option<&Path>,
+    live: &Arc<Mutex<LiveSettings>>,
+    path: &Path,
+) -> Result<(), String> {
+    let options = preview_options(live);
+    let mut engine = PiperEngine::start(
+        python_exe.to_path_buf(),
+        python_path.map(Path::to_path_buf),
+        path.to_path_buf(),
+    )
+    .map_err(|err| format!("Could not load {}: {err}", path.display()))?;
+
+    let segment = engine.synthesize(PREVIEW_SAMPLE, options);
+    engine.shutdown();
+    let segment = segment.map_err(|err| format!("Preview failed: {err}"))?;
+
+    let player = AudioPlayer::new()?;
+    let gen_id = player.begin_session();
+    player.enqueue(gen_id, segment)?;
+    player.wait_until_finished(gen_id);
+    Ok(())
+}
+
 fn stream_text(
-    app: &AppHandle,
-    tray: &TrayIcon,
-    hud: &Hud,
+    ctx: &SpeechContext,
     supervisor: &mut EngineSupervisor,
-    player: &AudioPlayer,
-    state: &Arc<Mutex<SpeechState>>,
-    active_source: &Arc<Mutex<Option<SpeakingSource>>>,
-    switch_pending: &Arc<AtomicBool>,
-    queue: &Arc<Mutex<VecDeque<String>>>,
-    engine_failed: &Arc<AtomicBool>,
     text: &str,
     max_chars: usize,
     options: SpeechOptions,
@@ -789,8 +780,8 @@ fn stream_text(
     request_start: Instant,
 ) {
     if !has_speakable_content(text) {
-        switch_pending.store(false, Ordering::Release);
-        hud.dismiss();
+        ctx.switch_pending.store(false, Ordering::Release);
+        ctx.hud.dismiss();
         return;
     }
 
@@ -805,17 +796,17 @@ fn stream_text(
     }
 
     if split.sentences.is_empty() {
-        switch_pending.store(false, Ordering::Release);
-        hud.dismiss();
+        ctx.switch_pending.store(false, Ordering::Release);
+        ctx.hud.dismiss();
         return;
     }
 
-    if let Ok(mut q) = queue.lock() {
+    if let Ok(mut q) = ctx.queue.lock() {
         q.clear();
         q.extend(split.sentences);
     }
 
-    let gen_id = player.begin_session();
+    let gen_id = ctx.player.begin_session();
     let mut first_audio_logged = false;
     let mut sentence_index = 0usize;
     let mut max_inter_sentence_gap_ms = 0u64;
@@ -823,54 +814,54 @@ fn stream_text(
     let mut hud_failure: Option<&'static str> = None;
 
     set_active_source(
-        active_source,
+        &ctx.active_source,
         Some(SpeakingSource::Selection(text.to_string())),
     );
-    set_speaking_state(app, state, tray, SpeechState::Speaking);
-    let hud_epoch = hud.show_speaking();
+    set_speaking_state(&ctx.app, &ctx.state, &ctx.tray, SpeechState::Speaking);
+    let hud_epoch = ctx.hud.show_speaking();
     // The worker is now the active read, so the hotkey must stop treating the
     // press window as a pending switch.
-    switch_pending.store(false, Ordering::Release);
+    ctx.switch_pending.store(false, Ordering::Release);
 
     if beep {
-        if let Err(err) = player.enqueue(gen_id, beep_segment(options.volume)) {
+        if let Err(err) = ctx.player.enqueue(gen_id, beep_segment(options.volume)) {
             tracing::warn!(error = %err, "Could not queue the opening beep");
         }
     }
 
     loop {
-        if player.current_generation() != gen_id {
+        if ctx.player.current_generation() != gen_id {
             break;
         }
 
-        let next_sentence = queue.lock().ok().and_then(|mut q| q.pop_front());
+        let next_sentence = ctx.queue.lock().ok().and_then(|mut q| q.pop_front());
         let Some(sentence) = next_sentence else {
             break;
         };
 
-        // Bound lookahead so we stay ahead of playback without over-buffering on long texts.
-        while player.current_generation() == gen_id
-            && player.queued_len(gen_id) >= MAX_LOOKAHEAD_SEGMENTS
+        // Bound lookahead so we stay ahead of the audio output without over-buffering on long texts.
+        while ctx.player.current_generation() == gen_id
+            && ctx.player.queued_len(gen_id) >= MAX_LOOKAHEAD_SEGMENTS
         {
             thread::sleep(Duration::from_millis(15));
         }
 
-        if player.current_generation() != gen_id {
+        if ctx.player.current_generation() != gen_id {
             break;
         }
 
         let synth_res = supervisor.synthesize_with_recovery(&sentence, options, || {
-            notify_user(app, "Voice engine stopped");
+            notify_user(&ctx.app, "Voice engine stopped");
         });
 
-        if player.current_generation() != gen_id {
+        if ctx.player.current_generation() != gen_id {
             break;
         }
 
         match synth_res {
             Ok(segment) => {
-                let queued_before = player.queued_len(gen_id);
-                if let Err(err) = player.enqueue(gen_id, segment) {
+                let queued_before = ctx.player.queued_len(gen_id);
+                if let Err(err) = ctx.player.enqueue(gen_id, segment) {
                     tracing::error!(error = %err, "Failed to enqueue audio segment");
                     failed = true;
                     break;
@@ -882,7 +873,7 @@ fn stream_text(
                         text_len = split.used_chars,
                         sentence_index,
                         first_audio_ms,
-                        "Streaming playback started"
+                        "Streaming read started"
                     );
                     first_audio_logged = true;
                 } else {
@@ -899,9 +890,15 @@ fn stream_text(
             }
             Err(err) => {
                 tracing::error!(error = %err, "Speech synthesis failed");
-                if matches!(err, crate::speech::EngineError::Dead(_)) {
-                    engine_failed.store(true, Ordering::Release);
-                    hud_failure = Some("Voice engine stopped");
+                match err {
+                    EngineError::Dead(_) => {
+                        ctx.engine_failed.store(true, Ordering::Release);
+                        hud_failure = Some("Voice engine stopped");
+                    }
+                    EngineError::Synthesis(_) => {
+                        notify_user(&ctx.app, "Speech failed");
+                        hud_failure = Some("Speech failed");
+                    }
                 }
                 failed = true;
                 break;
@@ -909,27 +906,27 @@ fn stream_text(
         }
     }
 
-    player.wait_until_finished(gen_id);
+    ctx.player.wait_until_finished(gen_id);
 
     // Close the read with the same beep, but only when it finished normally.
     // A stop (generation changed) or a failure must stay silent.
-    if beep && !failed && sentence_index > 0 && player.current_generation() == gen_id {
-        if let Err(err) = player.enqueue(gen_id, beep_segment(options.volume)) {
+    if beep && !failed && sentence_index > 0 && ctx.player.current_generation() == gen_id {
+        if let Err(err) = ctx.player.enqueue(gen_id, beep_segment(options.volume)) {
             tracing::warn!(error = %err, "Could not queue the closing beep");
         } else {
-            player.wait_until_finished(gen_id);
+            ctx.player.wait_until_finished(gen_id);
         }
     }
 
-    if let Ok(mut q) = queue.lock() {
+    if let Ok(mut q) = ctx.queue.lock() {
         q.clear();
     }
-    set_idle_state(app, state, tray, active_source);
-    hud.finish_reading(hud_epoch, hud_failure);
+    set_idle_state(&ctx.app, &ctx.state, &ctx.tray, &ctx.active_source);
+    ctx.hud.finish_reading(hud_epoch, hud_failure);
     tracing::info!(
         sentences_played = sentence_index,
         max_inter_sentence_gap_ms,
-        "Streaming playback finished"
+        "Streaming read finished"
     );
 }
 
@@ -941,7 +938,7 @@ fn resolve_catalog_path(
     app_dir: &Path,
 ) -> PathBuf {
     if let Some(dir) = resource_dir {
-        let candidate = crate::speech::piper::strip_windows_verbatim(dir.join(file_name));
+        let candidate = platform::strip_windows_verbatim(dir.join(file_name));
         if candidate.is_file() {
             return candidate;
         }
@@ -957,7 +954,7 @@ fn resolve_catalog_path(
 
 fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
     if let Ok(resource_dir) = app.path().resource_dir() {
-        let bundled = crate::speech::piper::strip_windows_verbatim(
+        let bundled = platform::strip_windows_verbatim(
             resource_dir
                 .join("voices")
                 .join(config::DEFAULT_VOICE_FILENAME),
@@ -969,7 +966,7 @@ fn resolve_default_voice_path(app: &tauri::App, app_dir: &Path) -> PathBuf {
 
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
-            let next_to_exe = crate::speech::piper::strip_windows_verbatim(
+            let next_to_exe = platform::strip_windows_verbatim(
                 exe_dir.join("voices").join(config::DEFAULT_VOICE_FILENAME),
             );
             if next_to_exe.is_file() {
@@ -1150,9 +1147,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let resource_dir = app.path().resource_dir().ok();
             let mut voice_dirs = vec![voices_dir.clone()];
             if let Some(dir) = resource_dir.as_ref() {
-                voice_dirs.push(crate::speech::piper::strip_windows_verbatim(
-                    dir.join("voices"),
-                ));
+                voice_dirs.push(platform::strip_windows_verbatim(dir.join("voices")));
             }
 
             let removed_partials = download::purge_partials(&voices_dir);

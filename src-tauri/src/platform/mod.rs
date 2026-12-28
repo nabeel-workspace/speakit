@@ -2,7 +2,7 @@
 mod windows;
 
 use crate::sentences::has_speakable_content;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -70,6 +70,36 @@ pub fn path_key(path: &Path) -> String {
     #[cfg(not(target_os = "windows"))]
     {
         path.to_string_lossy().into_owned()
+    }
+}
+
+/// Compare two paths using the platform's normalized key.
+pub fn same_path(left: &Path, right: &Path) -> bool {
+    path_key(left) == path_key(right)
+}
+
+/// Strip the Windows extended-length `\\?\` prefix from a path.
+pub fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        windows::strip_windows_verbatim(path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        path
+    }
+}
+
+/// Find a bundled Python executable under a base directory.
+pub fn find_bundled_python(base: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::find_bundled_python(base)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = base;
+        None
     }
 }
 

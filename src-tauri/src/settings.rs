@@ -301,17 +301,39 @@ pub fn list_voices(state: State<'_, AppSettings>) -> Result<VoiceList, String> {
 }
 
 /// Speak a short sample with `path` without changing the saved voice.
+///
+/// Uses the running speech runtime when there is one. Otherwise it starts a
+/// temporary engine so a preview still works after a fresh install.
 #[tauri::command]
 pub async fn preview_voice(
+    state: State<'_, AppSettings>,
     runtime: State<'_, Mutex<Option<SpeechRuntime>>>,
     path: String,
 ) -> Result<(), String> {
     let path = PathBuf::from(path);
     voices::validate_voice_path(&path)?;
-    let rx = request_voice_preview(runtime.inner(), path)?;
-    tauri::async_runtime::spawn_blocking(move || wait_for_voice_result(rx, "Preview"))
-        .await
-        .map_err(|err| format!("Preview task failed: {err}"))?
+    match request_voice_preview(runtime.inner(), path.clone())? {
+        Some(rx) => {
+            tauri::async_runtime::spawn_blocking(move || wait_for_voice_result(rx, "Preview"))
+                .await
+                .map_err(|err| format!("Preview task failed: {err}"))?
+        }
+        None => {
+            let python_exe = state.python_exe.clone();
+            let python_path = state.python_path.clone();
+            let live = Arc::clone(&state.live);
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::app::preview_without_runtime(
+                    &python_exe,
+                    python_path.as_deref(),
+                    &live,
+                    &path,
+                )
+            })
+            .await
+            .map_err(|err| format!("Preview task failed: {err}"))?
+        }
+    }
 }
 
 /// Open a project or catalog link in the default browser.
@@ -359,7 +381,7 @@ pub fn select_voice(
         .lock()
         .map_err(|_| "Settings are unavailable.".to_string())?;
     let old_voice = config.voice_model_path.clone();
-    let unchanged = same_voice_path(&old_voice, &voice_path.to_string_lossy());
+    let unchanged = platform::same_path(Path::new(&old_voice), &voice_path);
     let mut engine_started = false;
 
     if !unchanged {
@@ -438,7 +460,10 @@ pub fn save_settings(
     let dictation_hotkey_changed = old_dictation_shortcut != new_dictation_shortcut;
 
     let old_voice = config.voice_model_path.clone();
-    let voice_changed = !same_voice_path(&old_voice, &validated.voice_model_path);
+    let voice_changed = !platform::same_path(
+        Path::new(&old_voice),
+        Path::new(&validated.voice_model_path),
+    );
 
     // Register each new hotkey while its old one still works, so a conflict
     // leaves the app unchanged. Roll back any new registration on failure.
@@ -585,13 +610,13 @@ pub fn save_settings(
 fn request_voice_preview(
     runtime: &Mutex<Option<SpeechRuntime>>,
     path: PathBuf,
-) -> Result<Receiver<Result<(), String>>, String> {
+) -> Result<Option<Receiver<Result<(), String>>>, String> {
     let guard = runtime
         .lock()
         .map_err(|_| "Voice engine is unavailable.".to_string())?;
     match guard.as_ref() {
-        Some(rt) => rt.begin_voice_preview(path),
-        None => Err("Voice engine is not running. Restart SpeakIt and try again.".to_string()),
+        Some(rt) => rt.begin_voice_preview(path).map(Some),
+        None => Ok(None),
     }
 }
 
@@ -612,10 +637,6 @@ fn wait_for_voice_result(rx: Receiver<Result<(), String>>, action: &str) -> Resu
     rx.recv_timeout(VOICE_REQUEST_TIMEOUT)
         .map_err(|_| format!("{action} timed out. Check the voice file and try again."))?
         .map_err(|err| format!("{action} failed: {err}"))
-}
-
-fn same_voice_path(left: &str, right: &str) -> bool {
-    left.eq_ignore_ascii_case(right)
 }
 
 /// Hide the settings window; the tray app keeps running.

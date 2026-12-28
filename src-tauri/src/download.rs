@@ -275,74 +275,43 @@ where
         .sidecar_file_name()
         .ok_or_else(|| DownloadError::InvalidEntry("no sidecar file name".to_string()))?;
 
-    fs::create_dir_all(dir)?;
     let model_path = dir.join(&model_name);
     let sidecar_path = dir.join(&sidecar_name);
-    let model_part = part_path(&model_path);
-    let sidecar_part = part_path(&sidecar_path);
+    let already_installed = sidecar_path.is_file() && model_path.is_file();
 
-    if sidecar_path.is_file() && model_path.is_file() {
-        progress(STATE_INSTALLED, entry.size_bytes, entry.size_bytes);
-        return Ok(InstallOutcome {
-            id: entry.id.clone(),
-            model_path: model_path.display().to_string(),
-            sidecar_path: sidecar_path.display().to_string(),
-            already_installed: true,
-        });
-    }
+    // Sidecar first: a model without its sidecar is ignored by voice
+    // discovery, so a crash between the two renames stays harmless.
+    let files = [
+        InstallFile {
+            file_name: &sidecar_name,
+            url: &entry.sidecar_url,
+            dest: &sidecar_path,
+            expected_size: None,
+            sha256: &entry.sidecar_sha256,
+        },
+        InstallFile {
+            file_name: &model_name,
+            url: &entry.model_url,
+            dest: &model_path,
+            expected_size: Some(entry.size_bytes),
+            sha256: &entry.model_sha256,
+        },
+    ];
+    run_install(
+        client,
+        dir,
+        &files,
+        entry.size_bytes,
+        already_installed,
+        cancel,
+        &mut progress,
+    )?;
 
-    let result = (|| {
-        // 1. Sidecar: small, needed before the model can be used.
-        fetch_verified_part(
-            client,
-            &FileDownload {
-                file_name: &sidecar_name,
-                url: &entry.sidecar_url,
-                part: &sidecar_part,
-                expected_size: None,
-                sha256: &entry.sidecar_sha256,
-            },
-            cancel,
-            |_, _, _| {},
-        )?;
-
-        // 2. Model: progress is reported against the pinned size.
-        let total = entry.size_bytes;
-        fetch_verified_part(
-            client,
-            &FileDownload {
-                file_name: &model_name,
-                url: &entry.model_url,
-                part: &model_part,
-                expected_size: Some(total),
-                sha256: &entry.model_sha256,
-            },
-            cancel,
-            |state, done, total| progress(state, done, total),
-        )?;
-
-        // 3. Sidecar first: a model without its sidecar is ignored by voice
-        // discovery, so a crash between the two renames stays harmless.
-        replace_file(&sidecar_part, &sidecar_path)?;
-        if let Err(err) = replace_file(&model_part, &model_path) {
-            let _ = fs::remove_file(&sidecar_path);
-            return Err(err);
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = result {
-        let _ = fs::remove_file(&model_part);
-        let _ = fs::remove_file(&sidecar_part);
-        return Err(err);
-    }
-
-    progress(STATE_INSTALLED, entry.size_bytes, entry.size_bytes);
     Ok(InstallOutcome {
         id: entry.id.clone(),
         model_path: model_path.display().to_string(),
         sidecar_path: sidecar_path.display().to_string(),
-        already_installed: false,
+        already_installed,
     })
 }
 
@@ -362,47 +331,31 @@ where
 {
     validate_dictation_entry(entry).map_err(DownloadError::InvalidEntry)?;
 
-    fs::create_dir_all(dir)?;
     let model_path = dir.join(&entry.file_name);
-    let model_part = part_path(&model_path);
     let total = entry.size_bytes;
+    let already_installed = file_matches(&model_path, total, &entry.sha256);
 
-    if file_matches(&model_path, total, &entry.sha256) {
-        progress(STATE_INSTALLED, total, total);
-        return Ok(DictationInstallOutcome {
-            id: entry.id.clone(),
-            model_path: model_path.display().to_string(),
-            already_installed: true,
-        });
-    }
+    let files = [InstallFile {
+        file_name: &entry.file_name,
+        url: &entry.url,
+        dest: &model_path,
+        expected_size: Some(total),
+        sha256: &entry.sha256,
+    }];
+    run_install(
+        client,
+        dir,
+        &files,
+        total,
+        already_installed,
+        cancel,
+        &mut progress,
+    )?;
 
-    let result = (|| {
-        fetch_verified_part(
-            client,
-            &FileDownload {
-                file_name: &entry.file_name,
-                url: &entry.url,
-                part: &model_part,
-                expected_size: Some(total),
-                sha256: &entry.sha256,
-            },
-            cancel,
-            |state, done, total| progress(state, done, total),
-        )?;
-        replace_file(&model_part, &model_path)?;
-        Ok(())
-    })();
-
-    if let Err(err) = result {
-        let _ = fs::remove_file(&model_part);
-        return Err(err);
-    }
-
-    progress(STATE_INSTALLED, total, total);
     Ok(DictationInstallOutcome {
         id: entry.id.clone(),
         model_path: model_path.display().to_string(),
-        already_installed: false,
+        already_installed,
     })
 }
 
@@ -413,40 +366,98 @@ pub fn part_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// One file to fetch into a `.part` path and verify before moving into place.
-struct FileDownload<'a> {
+/// One catalog file to download into a `.part` path and verify before moving
+/// into place.
+struct InstallFile<'a> {
     file_name: &'a str,
     url: &'a str,
-    part: &'a Path,
+    dest: &'a Path,
     expected_size: Option<u64>,
     sha256: &'a str,
 }
 
-/// Fetch one file into `download.part`, check its pinned size when given, and
-/// verify its SHA-256. Progress is reported only for files with a pinned size.
-fn fetch_verified_part(
+/// Create `dir`, run the shared install pipeline unless the files are already
+/// in place, and report the final installed state.
+fn run_install(
     client: &reqwest::blocking::Client,
-    download: &FileDownload<'_>,
+    dir: &Path,
+    files: &[InstallFile<'_>],
+    total: u64,
+    already_installed: bool,
     cancel: &AtomicBool,
-    mut progress: impl FnMut(&str, u64, u64),
+    progress: &mut impl FnMut(&str, u64, u64),
 ) -> Result<(), DownloadError> {
-    let response = fetch(client, download.url)?;
-    let (written, digest) = write_part(response, download.part, cancel, |done| {
-        if let Some(total) = download.expected_size {
+    fs::create_dir_all(dir)?;
+    if !already_installed {
+        install_files(client, files, cancel, progress)?;
+    }
+    progress(STATE_INSTALLED, total, total);
+    Ok(())
+}
+
+/// Download every file to its `.part` path and verify it, then rename the
+/// files into place in order. On failure, remove all `.part` files and any
+/// files already renamed in this call.
+fn install_files(
+    client: &reqwest::blocking::Client,
+    files: &[InstallFile<'_>],
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(&str, u64, u64),
+) -> Result<(), DownloadError> {
+    let parts: Vec<PathBuf> = files.iter().map(|file| part_path(file.dest)).collect();
+    let result = (|| -> Result<(), DownloadError> {
+        for file in files {
+            download_verified_part(client, file, cancel, progress)?;
+        }
+
+        let mut renamed: Vec<&Path> = Vec::new();
+        for file in files {
+            let part = part_path(file.dest);
+            if let Err(err) = replace_file(&part, file.dest) {
+                for done in renamed {
+                    let _ = fs::remove_file(done);
+                }
+                return Err(err);
+            }
+            renamed.push(file.dest);
+        }
+        Ok(())
+    })();
+
+    if result.is_err() {
+        for part in &parts {
+            let _ = fs::remove_file(part);
+        }
+    }
+    result
+}
+
+/// Download one file into `<dest>.part`, check its pinned size when given, and
+/// verify its SHA-256. Progress is reported only for files with a pinned size.
+fn download_verified_part(
+    client: &reqwest::blocking::Client,
+    file: &InstallFile<'_>,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(&str, u64, u64),
+) -> Result<(), DownloadError> {
+    let part = part_path(file.dest);
+    let response = request_download(client, file.url)?;
+    let (written, digest) = write_part(response, &part, cancel, |done| {
+        if let Some(total) = file.expected_size {
             progress(STATE_DOWNLOADING, done.min(total), total);
         }
     })?;
-    if let Some(expected) = download.expected_size {
+    if let Some(expected) = file.expected_size {
         if written != expected {
             return Err(DownloadError::Size {
-                file: download.file_name.to_string(),
+                file: file.file_name.to_string(),
                 expected,
                 actual: written,
             });
         }
         progress(STATE_VERIFYING, expected, expected);
     }
-    verify_hash(download.file_name, download.sha256, &digest)
+    verify_hash(file.file_name, file.sha256, &digest)
 }
 
 /// True when `path` is a file of exactly `size_bytes` with the pinned SHA-256.
@@ -474,7 +485,7 @@ pub fn file_matches(path: &Path, size_bytes: u64, sha256: &str) -> bool {
     hex_lower(&hasher.finalize()).eq_ignore_ascii_case(sha256)
 }
 
-fn fetch(
+fn request_download(
     client: &reqwest::blocking::Client,
     url: &str,
 ) -> Result<reqwest::blocking::Response, DownloadError> {
@@ -803,10 +814,10 @@ pub async fn preview_sample(
         .map_err(|err| format!("Sample task failed: {err}"))?
 }
 
-/// Fetch the sample mp3 to a temp file, decode it and play it once.
+/// Download the sample mp3 to a temp file, decode it and play it once.
 fn play_sample(id: &str, url: &str) -> Result<(), String> {
     let client = build_client().map_err(|err| err.to_string())?;
-    let mut response = fetch(&client, url).map_err(|err| err.to_string())?;
+    let mut response = request_download(&client, url).map_err(|err| err.to_string())?;
 
     let temp_path = std::env::temp_dir().join(format!("speakit-sample-{id}.mp3"));
     // Decode inside a closure so the temp file is removed on every exit path,

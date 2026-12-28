@@ -362,6 +362,50 @@
     return entry ? entry.name : id;
   }
 
+  function progressPercent(progress) {
+    return progress.total
+      ? Math.min(
+          100,
+          Math.round((progress.downloaded / progress.total) * 100),
+        )
+      : 0;
+  }
+
+  function installedTag() {
+    const tag = document.createElement("span");
+    tag.className = "tag tag-success";
+    tag.textContent = "Installed";
+    return tag;
+  }
+
+  function appendDownloadProgress(item, progress) {
+    const running =
+      progress.state === "downloading" || progress.state === "verifying";
+    if (running) {
+      const percent = progressPercent(progress);
+      const wrap = document.createElement("div");
+      wrap.className = "progress";
+      const track = document.createElement("div");
+      track.className = "progress-track";
+      const bar = document.createElement("div");
+      bar.className = "progress-bar";
+      bar.style.width = `${percent}%`;
+      track.append(bar);
+      const label = document.createElement("span");
+      label.textContent =
+        progress.state === "verifying"
+          ? "Checking…"
+          : `${percent}% · ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`;
+      wrap.append(track, label);
+      item.append(wrap);
+    } else if (progress.state === "failed" && progress.message) {
+      const error = document.createElement("p");
+      error.className = "voice-error";
+      error.textContent = progress.message;
+      item.append(error);
+    }
+  }
+
   function renderDictationModels() {
     els.dictationModelList.replaceChildren();
     const selected = dictationModels.find((model) => model.id === currentDictationModel);
@@ -406,12 +450,7 @@
       name.textContent = model.name;
       label.append(name);
       title.append(label);
-      if (model.installed) {
-        const installed = document.createElement("span");
-        installed.className = "tag tag-success";
-        installed.textContent = "Installed";
-        title.append(installed);
-      }
+      if (model.installed) title.append(installedTag());
 
       const description = document.createElement("p");
       description.className = "voice-meta";
@@ -457,35 +496,7 @@
       }
 
       item.append(radio, info, actions);
-
-      if (running) {
-        const percent = progress.total
-          ? Math.min(
-              100,
-              Math.round((progress.downloaded / progress.total) * 100),
-            )
-          : 0;
-        const wrap = document.createElement("div");
-        wrap.className = "progress";
-        const track = document.createElement("div");
-        track.className = "progress-track";
-        const bar = document.createElement("div");
-        bar.className = "progress-bar";
-        bar.style.width = `${percent}%`;
-        track.append(bar);
-        const label = document.createElement("span");
-        label.textContent =
-          progress.state === "verifying"
-            ? "Checking…"
-            : `${percent}% · ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`;
-        wrap.append(track, label);
-        item.append(wrap);
-      } else if (progress.state === "failed" && progress.message) {
-        const error = document.createElement("p");
-        error.className = "voice-error";
-        error.textContent = progress.message;
-        item.append(error);
-      }
+      appendDownloadProgress(item, progress);
 
       els.dictationModelList.append(item);
     }
@@ -535,12 +546,7 @@
       const name = document.createElement("strong");
       name.textContent = voice.name;
       title.append(name);
-      if (voice.installed) {
-        const installed = document.createElement("span");
-        installed.className = "tag tag-success";
-        installed.textContent = "Installed";
-        title.append(installed);
-      }
+      if (voice.installed) title.append(installedTag());
 
       const meta = document.createElement("p");
       meta.className = "voice-meta";
@@ -619,35 +625,7 @@
       }
 
       item.append(info, actions);
-
-      if (running) {
-        const percent = progress.total
-          ? Math.min(
-              100,
-              Math.round((progress.downloaded / progress.total) * 100),
-            )
-          : 0;
-        const wrap = document.createElement("div");
-        wrap.className = "progress";
-        const track = document.createElement("div");
-        track.className = "progress-track";
-        const bar = document.createElement("div");
-        bar.className = "progress-bar";
-        bar.style.width = `${percent}%`;
-        track.append(bar);
-        const label = document.createElement("span");
-        label.textContent =
-          progress.state === "verifying"
-            ? "Checking…"
-            : `${percent}% · ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`;
-        wrap.append(track, label);
-        item.append(wrap);
-      } else if (progress.state === "failed" && progress.message) {
-        const error = document.createElement("p");
-        error.className = "voice-error";
-        error.textContent = progress.message;
-        item.append(error);
-      }
+      appendDownloadProgress(item, progress);
 
       els.catalogList.append(item);
     }
@@ -803,31 +781,28 @@
     }
   }
 
-  async function downloadVoice(id) {
+  async function runDownload({ id, store, command, label, onSuccess }) {
     if (!invoke || downloadBusy) return;
     downloadBusy = true;
     cancelRequested.delete(id);
-    downloads.set(id, { state: "downloading", downloaded: 0, total: 0 });
-    renderCatalog();
+    store.set(id, { state: "downloading", downloaded: 0, total: 0 });
+    renderVoices();
     renderDictationModels();
-    setStatus(`Downloading ${catalogName(id)}…`);
+    setStatus(`Downloading ${label(id)}…`);
 
     try {
-      const outcome = await invoke("download_voice", { id });
+      const outcome = await invoke(command, { id });
       cancelRequested.delete(id);
-      downloads.set(id, { state: "installed" });
+      store.set(id, { state: "installed" });
       downloadBusy = false;
-      await useVoice(
-        outcome.modelPath,
-        `Downloaded ${catalogName(id)}. Reads use it now.`,
-      );
+      await onSuccess(outcome);
     } catch (err) {
       if (cancelRequested.has(id)) {
         cancelRequested.delete(id);
-        downloads.set(id, { state: "idle" });
+        store.set(id, { state: "idle" });
         setStatus("Download cancelled. No files were kept.");
       } else {
-        downloads.set(id, { state: "failed", message: errorText(err) });
+        store.set(id, { state: "failed", message: errorText(err) });
         setStatus(errorText(err), "error");
       }
     } finally {
@@ -836,6 +811,20 @@
       renderDictationModels();
       syncActions();
     }
+  }
+
+  async function downloadVoice(id) {
+    await runDownload({
+      id,
+      store: downloads,
+      command: "download_voice",
+      label: catalogName,
+      onSuccess: (outcome) =>
+        useVoice(
+          outcome.modelPath,
+          `Downloaded ${catalogName(id)}. Reads use it now.`,
+        ),
+    });
   }
 
   async function refreshDictation() {
@@ -849,43 +838,24 @@
   }
 
   async function downloadModel(id) {
-    if (!invoke || downloadBusy) return;
-    downloadBusy = true;
-    cancelRequested.delete(id);
-    modelDownloads.set(id, { state: "downloading", downloaded: 0, total: 0 });
-    renderDictationModels();
-    renderCatalog();
-    setStatus(`Downloading ${dictationModelName(id)}…`);
-
-    try {
-      const outcome = await invoke("download_dictation_model", { id });
-      cancelRequested.delete(id);
-      modelDownloads.set(id, { state: "installed" });
-      const entry = dictationModels.find((model) => model.id === id);
-      if (entry) {
-        entry.installed = true;
-        entry.installedPath = outcome?.modelPath || entry.installedPath;
-      }
-      setStatus(
-        `Downloaded ${dictationModelName(id)}. It is ready for dictation.`,
-        "ok",
-      );
-      await refreshDictation();
-    } catch (err) {
-      if (cancelRequested.has(id)) {
-        cancelRequested.delete(id);
-        modelDownloads.set(id, { state: "idle" });
-        setStatus("Download cancelled. No files were kept.");
-      } else {
-        modelDownloads.set(id, { state: "failed", message: errorText(err) });
-        setStatus(errorText(err), "error");
-      }
-    } finally {
-      downloadBusy = false;
-      renderDictationModels();
-      renderCatalog();
-      syncActions();
-    }
+    await runDownload({
+      id,
+      store: modelDownloads,
+      command: "download_dictation_model",
+      label: dictationModelName,
+      onSuccess: async (outcome) => {
+        const entry = dictationModels.find((model) => model.id === id);
+        if (entry) {
+          entry.installed = true;
+          entry.installedPath = outcome?.modelPath || entry.installedPath;
+        }
+        setStatus(
+          `Downloaded ${dictationModelName(id)}. It is ready for dictation.`,
+          "ok",
+        );
+        await refreshDictation();
+      },
+    });
   }
 
   async function cancelDownload(id, isModel = false) {
@@ -903,6 +873,22 @@
     renderCatalog();
     renderDictationModels();
     syncActions();
+  }
+
+  function progressListener(store, label) {
+    return (event) => {
+      const update = event?.payload;
+      if (!update?.id) return;
+      store.set(update.id, update);
+      renderVoices();
+      renderDictationModels();
+      if (update.state === "downloading" && update.total) {
+        const percent = progressPercent(update);
+        setStatus(`Downloading ${label(update.id)}… ${percent}%`);
+      } else if (update.state === "verifying") {
+        setStatus(`Checking ${label(update.id)}…`);
+      }
+    };
   }
 
   async function rescan() {
@@ -1304,39 +1290,15 @@
       load();
     }).catch(() => {});
 
-    listen("voice-download-progress", (event) => {
-      const update = event?.payload;
-      if (!update?.id) return;
-      downloads.set(update.id, update);
-      renderCatalog();
-      if (update.state === "downloading" && update.total) {
-        const percent = Math.min(
-          100,
-          Math.round((update.downloaded / update.total) * 100),
-        );
-        setStatus(`Downloading ${catalogName(update.id)}… ${percent}%`);
-      } else if (update.state === "verifying") {
-        setStatus(`Checking ${catalogName(update.id)}…`);
-      }
-    }).catch(() => {});
+    listen(
+      "voice-download-progress",
+      progressListener(downloads, catalogName),
+    ).catch(() => {});
 
-    listen("dictation-model-progress", (event) => {
-      const update = event?.payload;
-      if (!update?.id) return;
-      modelDownloads.set(update.id, update);
-      renderDictationModels();
-      if (update.state === "downloading" && update.total) {
-        const percent = Math.min(
-          100,
-          Math.round((update.downloaded / update.total) * 100),
-        );
-        setStatus(
-          `Downloading ${dictationModelName(update.id)}… ${percent}%`,
-        );
-      } else if (update.state === "verifying") {
-        setStatus(`Checking ${dictationModelName(update.id)}…`);
-      }
-    }).catch(() => {});
+    listen(
+      "dictation-model-progress",
+      progressListener(modelDownloads, dictationModelName),
+    ).catch(() => {});
   }
 
   load();

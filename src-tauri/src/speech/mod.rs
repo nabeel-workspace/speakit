@@ -3,7 +3,7 @@ pub mod player;
 
 use std::fmt;
 
-/// Decoded mono or multi-channel floating-point PCM audio ready for playback.
+/// Decoded mono or multi-channel floating-point PCM audio ready to be heard.
 #[derive(Debug, Clone)]
 pub struct AudioSegment {
     pub sample_rate: u32,
@@ -18,7 +18,7 @@ pub struct SpeechOptions {
     pub volume: f32,
 }
 
-/// Settings the speech worker reads for every new utterance, so the settings
+/// Settings the speech worker reads for every new read, so the settings
 /// window can change them without restarting the engine.
 #[derive(Debug, Clone, Copy)]
 pub struct LiveSettings {
@@ -62,7 +62,7 @@ impl std::error::Error for EngineError {}
 
 /// Abstraction over a local text-to-speech engine.
 pub trait SpeechEngine: Send {
-    /// Synthesize one sentence or utterance into PCM audio samples.
+    /// Synthesize one sentence into PCM audio samples.
     fn synthesize(
         &mut self,
         text: &str,
@@ -127,12 +127,8 @@ impl EngineSupervisor {
         }
     }
 
-    fn handle_dead_engine<F>(
-        &mut self,
-        text: &str,
-        options: SpeechOptions,
-        on_engine_stopped: &mut F,
-    ) -> Result<AudioSegment, EngineError>
+    /// Report a dead engine and try the single allowed restart.
+    fn recover_dead_engine<F>(&mut self, on_engine_stopped: &mut F) -> Result<(), EngineError>
     where
         F: FnMut(),
     {
@@ -153,6 +149,19 @@ impl EngineSupervisor {
             self.permanently_failed = true;
             return Err(err);
         }
+        Ok(())
+    }
+
+    fn handle_dead_engine<F>(
+        &mut self,
+        text: &str,
+        options: SpeechOptions,
+        on_engine_stopped: &mut F,
+    ) -> Result<AudioSegment, EngineError>
+    where
+        F: FnMut(),
+    {
+        self.recover_dead_engine(on_engine_stopped)?;
 
         match self.engine.synthesize(text, options) {
             Ok(seg) => Ok(seg),
@@ -175,23 +184,7 @@ impl EngineSupervisor {
         if self.engine.is_alive() {
             return true;
         }
-
-        tracing::error!("Voice engine stopped");
-        on_engine_stopped();
-
-        if self.restart_attempted {
-            self.permanently_failed = true;
-            return false;
-        }
-
-        self.restart_attempted = true;
-        tracing::info!("Attempting single restart of voice engine");
-        if let Err(err) = self.engine.restart() {
-            tracing::error!(error = %err, "Voice engine restart failed");
-            self.permanently_failed = true;
-            return false;
-        }
-        true
+        self.recover_dead_engine(&mut on_engine_stopped).is_ok()
     }
 
     /// Shut down the supervised engine cleanly.

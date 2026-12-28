@@ -1,3 +1,4 @@
+use crate::voices;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -175,11 +176,8 @@ pub fn load_or_create(
         })?;
 
         let mut warnings = Vec::new();
-        if !default_voice_path.is_file() {
-            let msg = format!(
-                "Default voice model file does not exist: {}",
-                default_voice_path.display()
-            );
+        if let Err(reason) = voices::validate_voice_path(default_voice_path) {
+            let msg = format!("Default voice is not usable: {reason}");
             tracing::warn!("{msg}");
             warnings.push(msg);
         }
@@ -236,7 +234,10 @@ pub fn load_or_create(
 
     if let Some(val) = map.get("voice_model_path") {
         match val.as_str() {
-            Some(s) if !s.trim().is_empty() && Path::new(s.trim()).is_file() => {
+            Some(s)
+                if !s.trim().is_empty()
+                    && voices::validate_voice_path(Path::new(s.trim())).is_ok() =>
+            {
                 config.voice_model_path = s.trim().to_string();
             }
             _ => {
@@ -248,11 +249,8 @@ pub fn load_or_create(
                 warnings.push(msg);
             }
         }
-    } else if !default_voice_path.is_file() {
-        let msg = format!(
-            "Default voice model file does not exist: {}",
-            default_voice_path.display()
-        );
+    } else if let Err(reason) = voices::validate_voice_path(default_voice_path) {
+        let msg = format!("Default voice is not usable: {reason}");
         tracing::warn!("{msg}");
         warnings.push(msg);
     }
@@ -417,6 +415,7 @@ mod tests {
         fn create_dummy_voice(&self, file_name: &str) -> PathBuf {
             let voice_path = self.path.join(file_name);
             fs::write(&voice_path, b"onnx-dummy").expect("write dummy voice");
+            fs::write(voices::sidecar_path(&voice_path), b"{}").expect("write dummy sidecar");
             voice_path
         }
     }
@@ -661,6 +660,31 @@ mod tests {
         let json = serde_json::json!({
             "hotkey": "Ctrl+Alt+R",
             "voice_model_path": missing_voice.to_string_lossy(),
+            "speed": 1.0,
+            "volume": 1.0,
+            "max_chars": 20000
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(
+            outcome.config.voice_model_path,
+            default_voice.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn voice_without_sidecar_falls_back_to_default_with_warning() {
+        let dir = TempDirGuard::new("missing_sidecar");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let no_sidecar = dir.path().join("en_GB-alba-medium.onnx");
+        fs::write(&no_sidecar, b"model-only").expect("write model without sidecar");
+        let config_path = dir.path().join("config.json");
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": no_sidecar.to_string_lossy(),
             "speed": 1.0,
             "volume": 1.0,
             "max_chars": 20000

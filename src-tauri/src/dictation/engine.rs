@@ -59,7 +59,7 @@ impl WhisperEngine {
         let needs_load = self
             .loaded
             .as_ref()
-            .is_none_or(|loaded| !same_path(&loaded.path, model_path));
+            .is_none_or(|loaded| !crate::platform::same_path(&loaded.path, model_path));
         if needs_load {
             // Silence whisper.cpp's own stderr diagnostics: they include decoded
             // token text, and the transcript must never be printed or logged.
@@ -156,10 +156,6 @@ fn thread_count() -> i32 {
     i32::try_from(available.min(8)).unwrap_or(4)
 }
 
-fn same_path(left: &Path, right: &Path) -> bool {
-    crate::platform::path_key(left) == crate::platform::path_key(right)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,11 +210,14 @@ mod tests {
 
     #[test]
     fn same_path_ignores_windows_case() {
-        assert!(same_path(
+        assert!(crate::platform::same_path(
             Path::new("C:/Models/ggml.bin"),
             Path::new("c:/models/ggml.bin")
         ));
-        assert!(!same_path(Path::new("a/ggml.bin"), Path::new("b/ggml.bin")));
+        assert!(!crate::platform::same_path(
+            Path::new("a/ggml.bin"),
+            Path::new("b/ggml.bin")
+        ));
     }
 
     #[test]

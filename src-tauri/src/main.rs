@@ -2,6 +2,7 @@
 
 mod app;
 mod catalog;
+mod catalog_common;
 mod config;
 mod dictation;
 mod download;

@@ -1,5 +1,4 @@
 use crate::platform;
-use crate::speech::piper::strip_windows_verbatim;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -47,7 +46,7 @@ pub fn collect_voices(dirs: &[PathBuf], configured: &Path) -> Vec<VoiceInfo> {
         };
 
         for entry in entries.flatten() {
-            let path = strip_windows_verbatim(entry.path());
+            let path = platform::strip_windows_verbatim(entry.path());
             if !is_onnx(&path) || !sidecar_path(&path).is_file() {
                 continue;
             }

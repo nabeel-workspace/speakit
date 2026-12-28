@@ -9,7 +9,7 @@ use enigo::{
     Enigo, Key, Keyboard, Settings,
 };
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -249,6 +249,28 @@ pub fn path_key(path: &Path) -> String {
     path.to_string_lossy().to_ascii_lowercase()
 }
 
+/// Strip the Windows extended-length `\\?\` prefix so Python and ONNX
+/// Runtime receive standard paths.
+pub fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(stripped) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path
+    }
+}
+
+/// Find a bundled Python executable using the Windows virtualenv layout.
+pub fn find_bundled_python(base: &Path) -> Option<PathBuf> {
+    for rel in ["python-venv/Scripts/python.exe", "venv/Scripts/python.exe"] {
+        let candidate = strip_windows_verbatim(base.join(rel));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn any_modifier_pressed() -> bool {
     let keys = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN];
     keys.iter().any(|&vk| {
@@ -381,5 +403,21 @@ impl WindowsTextInserter {
 impl TextInserter for WindowsTextInserter {
     fn insert_text(&mut self, text: &str) -> Result<(), InsertError> {
         insert_text_with(&mut self.clipboard, &mut self.keys, text, sleep_fn_default)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_windows_verbatim_removes_unc_prefix() {
+        let path = PathBuf::from(r"\\?\C:\Program Files\SpeakIt\voices");
+        assert_eq!(
+            strip_windows_verbatim(path),
+            PathBuf::from(r"C:\Program Files\SpeakIt\voices")
+        );
+        let plain = PathBuf::from(r"C:\Program Files\SpeakIt\voices");
+        assert_eq!(strip_windows_verbatim(plain.clone()), plain);
     }
 }
