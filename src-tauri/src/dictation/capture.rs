@@ -20,8 +20,9 @@ pub const MAX_CAPTURE_SECONDS: u32 = 120;
 pub const MAX_CAPTURE_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * MAX_CAPTURE_SECONDS as usize;
 /// Shortest usable hold: shorter clips cannot contain a spoken word.
 pub const MIN_SPEECH_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 4;
-/// Overall RMS below this is treated as silence, so Whisper never runs on
-/// button noise.
+/// Overall RMS below this is treated as silence, so quiet clips that fail the
+/// gate never load Whisper. Noisier microphones can pass it and are rejected
+/// by Whisper's empty-transcript check instead.
 pub const MIN_SPEECH_RMS: f32 = 0.003;
 
 const OPEN_WAIT: Duration = Duration::from_secs(2);
@@ -256,9 +257,9 @@ fn resample_linear(input: &[f32], input_rate: u32, output_rate: u32) -> Vec<f32>
     output
 }
 
-/// True when the clip is long enough and loud enough to be speech.
+/// True when the clip is long enough and loud enough to try transcription.
 ///
-/// This is a cheap energy gate before Whisper: silent holds fail with
+/// This is a cheap energy gate before Whisper: short or quiet holds fail with
 /// "No speech detected" and never touch the clipboard or the model.
 pub fn has_speech(samples: &[f32]) -> bool {
     if samples.len() < MIN_SPEECH_SAMPLES {

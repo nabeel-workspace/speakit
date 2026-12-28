@@ -142,7 +142,7 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
     if !config::is_valid_hotkey(&hotkey) {
         return Err("Hotkey is not valid. Use a combination like Ctrl+Alt+R.".to_string());
     }
-    if !has_modifier(&hotkey) {
+    if !config::has_modifier(&hotkey) {
         return Err("Hotkey needs at least one modifier: Ctrl, Alt, Shift or Super.".to_string());
     }
 
@@ -155,7 +155,7 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
             "Dictation hotkey is not valid. Use a combination like Ctrl+Alt+D.".to_string(),
         );
     }
-    if !has_modifier(&dictation_hotkey) {
+    if !config::has_modifier(&dictation_hotkey) {
         return Err(
             "Dictation hotkey needs at least one modifier: Ctrl, Alt, Shift or Super.".to_string(),
         );
@@ -215,27 +215,6 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
         voice_model_path: voice_path.to_string_lossy().into_owned(),
         dictation_hotkey,
         dictation_model,
-    })
-}
-
-/// A global hotkey without Ctrl/Alt/Shift/Super would fire on every key press.
-fn has_modifier(hotkey: &str) -> bool {
-    hotkey.split('+').any(|token| {
-        matches!(
-            token.trim().to_ascii_lowercase().as_str(),
-            "ctrl"
-                | "control"
-                | "alt"
-                | "option"
-                | "shift"
-                | "super"
-                | "cmd"
-                | "command"
-                | "cmdorctrl"
-                | "cmdorcontrol"
-                | "commandorcontrol"
-                | "commandorctrl"
-        )
     })
 }
 

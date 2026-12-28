@@ -106,7 +106,12 @@ Requirements: Rust stable, Node.js 18 or newer, Python 3.9 or newer. Building
 the dictation engine on Windows also needs LLVM/libclang and the Visual Studio
 C++ build tools with the Windows SDK (bindgen reads the MSVC and SDK headers).
 `scripts/build-env.ps1` finds LLVM and those headers and sets the variables
-Cargo needs; it is not needed at runtime.
+Cargo needs; it is not needed at runtime. Dot-source it in the same PowerShell
+session before running Cargo and Tauri, from the repository root:
+
+```powershell
+. .\scripts\build-env.ps1
+```
 
 Run all commands from `src-tauri/`:
 

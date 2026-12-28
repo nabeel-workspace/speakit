@@ -162,23 +162,23 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 - Given the app is running, when the user chooses **Settings…** from the tray or double-clicks the tray icon, then one centered window titled "SpeakIt Settings" opens. Closing it hides the window and leaves the app running.
 - The window opens at 960 x 540 (16:9) and can be resized or maximized, down to a 760 x 480 minimum so the sidebar and footer never collapse. The sidebar stays fixed and the footer stays pinned; when a view does not fit, that view scrolls.
 - The window has a left sidebar with **Hotkey**, **Dictation**, **Reading**, **Voices**, **Appearance** and **About**. Each is a separate view; the footer with status, unsaved state, Cancel and Save stays visible on every view.
-- The window edits the hotkey, speed, volume, max characters, voice, whether to beep before and after a read, and the theme.
+- The window edits the hotkey, dictation hotkey and model, speed, volume, max characters, voice, whether to beep before and after a read, and the theme.
 - **Appearance** offers **System**, **Light** and **Dark**. System follows the Windows app theme and follows a change to it while the window is open. The choice applies as soon as it is picked, is written by Save, and Cancel leaves the saved theme in place.
 - Given the beep is on, a short tone plays before the first sentence and again when playback finishes. Stopping with the hotkey, a failed read, a preview and an empty selection do not add a trailing beep.
 - The voice list is built by scanning `%APPDATA%\SpeakIt\voices` and the installed `voices` folder for `.onnx` files that have a matching `.onnx.json` sidecar. Each entry shows a friendly name such as `Amy (US English, medium)`. **Rescan** rescans the folders, so adding files by hand needs no restart.
 - **Preview** on an installed voice speaks a fixed sample with that voice using the current speed and volume. It does not change the saved voice or `config.json`, and the normal hotkey stops it. Catalog **Sample** plays the hosted mp3 before a download.
-- **About** shows the version, a privacy note, the config and voices paths, and links to the source, issue tracker, licence, third-party notices and security policy. Only those fixed links and links that appear in the shipped catalog can be opened.
+- **About** shows the version, a privacy note, the config, voices and models paths, and links to the source, issue tracker, licence, third-party notices and security policy. Only those fixed links and links that appear in the shipped catalog can be opened.
 - On first run with no usable voice, the Voices view opens first so the download choice is the first thing in the window.
 - Closing the window or Cancel discards unsaved edits. Save is disabled while the form is clean or invalid, and switching or previewing a voice does not reset unsaved speed, volume, hotkey or max-chars edits. An invalid max-chars value marks the Reading nav item and shows the message in the footer on any view.
 - The hotkey is entered by pressing a combination with at least one modifier. Esc cancels recording. The value is shown in a form such as `Ctrl+Alt+R`.
 - Given valid values, when the user saves, then `config.json` is replaced atomically and the values apply immediately: a changed hotkey is registered without a restart, speed, volume and max characters apply to the next read, and a changed voice starts the new Piper engine before the old one stops.
-- Given the new hotkey is already used by another app, or the new voice cannot be loaded, then nothing is written, the previous hotkey and voice keep working, and the window shows an error.
+- Given the new hotkey or dictation hotkey is already used by another app, or the new voice cannot be loaded, then nothing is written, the previous hotkey, dictation hotkey and voice keep working, and the window shows an error.
 - Given speed outside `0.5`-`2.0`, volume outside `0.0`-`1.5`, or `max_chars < 1`, then nothing is written and the window shows an error.
 - The window makes no network requests. The app stays fully offline.
 
 ## 2.7 Screens / API surface
 - One screen: the settings window (F5), opened from the tray and hidden on close. There is no main window.
-- The window talks to the app through thirteen Tauri commands (`get_settings`, `save_settings`, `close_settings`, `list_voices`, `preview_voice`, `select_voice`, `open_link`, `download_voice`, `cancel_download`, `preview_sample`, `download_dictation_model`, plus the existing `cancel_download` for dictation ids) and two progress events (`voice-download-progress`, `dictation-model-progress`) plus `settings-hidden`, which resets unsaved edits when the window is hidden.
+- The window talks to the app through eleven Tauri commands (`get_settings`, `save_settings`, `close_settings`, `list_voices`, `preview_voice`, `select_voice`, `open_link`, `download_voice`, `cancel_download`, `preview_sample`, `download_dictation_model`) and two progress events (`voice-download-progress`, `dictation-model-progress`) plus `settings-hidden`, which resets unsaved edits when the window is hidden.
 - Esc to stop is **not** in v1. Reason: a global Esc hook would break Esc in other apps. Only the hotkey stops speech or switches to a new selection.
 
 ## 2.8 Non-goals for v1

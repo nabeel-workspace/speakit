@@ -101,6 +101,42 @@ pub fn is_valid_hotkey(hotkey: &str) -> bool {
     !trimmed.is_empty() && Shortcut::from_str(trimmed).is_ok()
 }
 
+/// A global hotkey without Ctrl/Alt/Shift/Super would fire on every key press.
+pub fn has_modifier(hotkey: &str) -> bool {
+    hotkey.split('+').any(|token| {
+        matches!(
+            token.trim().to_ascii_lowercase().as_str(),
+            "ctrl"
+                | "control"
+                | "alt"
+                | "option"
+                | "shift"
+                | "super"
+                | "cmd"
+                | "command"
+                | "cmdorctrl"
+                | "cmdorcontrol"
+                | "commandorcontrol"
+                | "commandorctrl"
+        )
+    })
+}
+
+/// A dictation hotkey needs a modifier and must not match the read hotkey.
+fn is_valid_dictation_hotkey(hotkey: &str, read_hotkey: &str) -> bool {
+    let trimmed = hotkey.trim();
+    if !is_valid_hotkey(trimmed) || !has_modifier(trimmed) {
+        return false;
+    }
+    let Ok(dictation) = Shortcut::from_str(trimmed) else {
+        return false;
+    };
+    match Shortcut::from_str(read_hotkey.trim()) {
+        Ok(read) => read != dictation,
+        Err(_) => true,
+    }
+}
+
 /// Resolve the base `%APPDATA%\SpeakIt` directory, falling back to `LOCALAPPDATA` or temp.
 pub fn resolve_app_dir(
     appdata: Option<&std::ffi::OsStr>,
@@ -295,7 +331,7 @@ pub fn load_or_create(
     // files need no migration.
     if let Some(val) = map.get("dictation_hotkey") {
         match val.as_str() {
-            Some(s) if is_valid_hotkey(s) => {
+            Some(s) if is_valid_dictation_hotkey(s, &config.hotkey) => {
                 config.dictation_hotkey = s.trim().to_string();
             }
             _ => {
@@ -471,6 +507,44 @@ mod tests {
         assert_eq!(outcome.warnings.len(), 2);
         assert_eq!(outcome.config.dictation_hotkey, DEFAULT_DICTATION_HOTKEY);
         assert_eq!(outcome.config.dictation_model, DEFAULT_DICTATION_MODEL);
+    }
+
+    #[test]
+    fn dictation_hotkey_requires_a_modifier_and_must_differ_from_hotkey() {
+        let dir = TempDirGuard::new("dictation_hotkey_rules");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        for (hotkey, dictation_hotkey) in [
+            ("Ctrl+Alt+R", "F8"),
+            ("Ctrl+Alt+R", "D"),
+            ("Ctrl+Alt+R", "Ctrl+Alt+R"),
+            ("Ctrl+Alt+R", "Alt+Ctrl+R"),
+        ] {
+            let json = serde_json::json!({
+                "hotkey": hotkey,
+                "voice_model_path": default_voice.to_string_lossy(),
+                "dictation_hotkey": dictation_hotkey,
+            });
+            fs::write(&config_path, json.to_string()).expect("write config");
+            let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+            assert_eq!(
+                outcome.warnings.len(),
+                1,
+                "'{dictation_hotkey}' should warn once"
+            );
+            assert_eq!(outcome.config.dictation_hotkey, DEFAULT_DICTATION_HOTKEY);
+        }
+
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": default_voice.to_string_lossy(),
+            "dictation_hotkey": "Ctrl+Shift+Space",
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert!(outcome.warnings.is_empty());
+        assert_eq!(outcome.config.dictation_hotkey, "Ctrl+Shift+Space");
     }
 
     #[test]

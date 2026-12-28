@@ -109,7 +109,7 @@
   };
 
   let recording = false;
-  let recordingTarget = null;
+  let activeRecorder = null;
   let dirty = false;
   let busy = false;
   let sampleBusy = false;
@@ -130,6 +130,31 @@
   let maxCharsTouched = false;
   const cancelRequested = new Set();
   let didInitialView = false;
+
+  const RECORDERS = {
+    read: {
+      button: els.recordBtn,
+      display: els.hotkeyDisplay,
+      hint: els.hotkeyHint,
+      defaultHint: DEFAULT_HINT,
+      otherHotkey: () => currentDictationHotkey,
+      setHotkey: (value) => {
+        currentHotkey = value;
+      },
+      capturedMessage: "Hotkey captured. Save changes to apply it.",
+    },
+    dictation: {
+      button: els.dictationRecordBtn,
+      display: els.dictationHotkeyDisplay,
+      hint: els.dictationHotkeyHint,
+      defaultHint: DICTATION_HINT,
+      otherHotkey: () => currentHotkey,
+      setHotkey: (value) => {
+        currentDictationHotkey = value;
+      },
+      capturedMessage: "Dictation hotkey captured. Save changes to apply it.",
+    },
+  };
 
   const formatSpeed = (value) => `${Number(value).toFixed(2)}×`;
   const formatVolume = (value) => `${Math.round(Number(value) * 100)}%`;
@@ -994,38 +1019,24 @@
   }
 
   function startRecording(target = "read") {
+    const recorder = RECORDERS[target] || RECORDERS.read;
     recording = true;
-    recordingTarget = target;
-    if (target === "dictation") {
-      els.dictationRecordBtn.textContent = "Listening…";
-      els.dictationRecordBtn.classList.add("recording");
-      els.dictationHotkeyDisplay.classList.add("recording");
-      els.dictationHotkeyHint.textContent =
-        "Press the new combination now. Esc cancels.";
-    } else {
-      els.recordBtn.textContent = "Listening…";
-      els.recordBtn.classList.add("recording");
-      els.hotkeyDisplay.classList.add("recording");
-      els.hotkeyHint.textContent = "Press the new combination now. Esc cancels.";
-    }
+    activeRecorder = recorder;
+    recorder.button.textContent = "Listening…";
+    recorder.button.classList.add("recording");
+    recorder.display.classList.add("recording");
+    recorder.hint.textContent = "Press the new combination now. Esc cancels.";
     setStatus("");
   }
 
   function stopRecording(message) {
-    const target = recordingTarget || "read";
+    const recorder = activeRecorder || RECORDERS.read;
     recording = false;
-    recordingTarget = null;
-    if (target === "dictation") {
-      els.dictationRecordBtn.textContent = "Record";
-      els.dictationRecordBtn.classList.remove("recording");
-      els.dictationHotkeyDisplay.classList.remove("recording");
-      els.dictationHotkeyHint.textContent = DICTATION_HINT;
-    } else {
-      els.recordBtn.textContent = "Record";
-      els.recordBtn.classList.remove("recording");
-      els.hotkeyDisplay.classList.remove("recording");
-      els.hotkeyHint.textContent = DEFAULT_HINT;
-    }
+    activeRecorder = null;
+    recorder.button.textContent = "Record";
+    recorder.button.classList.remove("recording");
+    recorder.display.classList.remove("recording");
+    recorder.hint.textContent = recorder.defaultHint;
     if (message) setStatus(message, "error");
   }
 
@@ -1108,23 +1119,19 @@
     button.addEventListener("click", () => openLink(ABOUT_LINKS[button.dataset.link]));
   }
 
-  els.recordBtn.addEventListener("click", () => {
-    if (recording) stopRecording();
-    else startRecording("read");
-  });
-
-  els.dictationRecordBtn.addEventListener("click", () => {
-    if (recording) stopRecording();
-    else startRecording("dictation");
-  });
+  for (const [target, recorder] of Object.entries(RECORDERS)) {
+    recorder.button.addEventListener("click", () => {
+      if (recording) stopRecording();
+      else startRecording(target);
+    });
+  }
 
   window.addEventListener(
     "keydown",
     (event) => {
       if (!recording || event.repeat) return;
-      const target = recordingTarget || "read";
-      const hint =
-        target === "dictation" ? els.dictationHotkeyHint : els.hotkeyHint;
+      const recorder = activeRecorder || RECORDERS.read;
+      const hint = recorder.hint;
 
       if (event.key === "Escape") {
         event.preventDefault();
@@ -1161,33 +1168,17 @@
       event.stopImmediatePropagation();
 
       const candidate = [...modifiers, key].join("+");
-      if (target === "dictation" && hotkeysConflict(candidate, currentHotkey)) {
-        hint.textContent =
-          "Read and dictation hotkeys must be different. Press another combination.";
-        return;
-      }
-      if (target === "read" && hotkeysConflict(candidate, currentDictationHotkey)) {
+      if (hotkeysConflict(candidate, recorder.otherHotkey())) {
         hint.textContent =
           "Read and dictation hotkeys must be different. Press another combination.";
         return;
       }
 
-      if (target === "dictation") {
-        currentDictationHotkey = candidate;
-        renderHotkey(els.dictationHotkeyDisplay, currentDictationHotkey);
-        stopRecording();
-        setDirty(true);
-        setStatus(
-          "Dictation hotkey captured. Save changes to apply it.",
-          "ok",
-        );
-      } else {
-        currentHotkey = candidate;
-        renderHotkey(els.hotkeyDisplay, currentHotkey);
-        stopRecording();
-        setDirty(true);
-        setStatus("Hotkey captured. Save changes to apply it.", "ok");
-      }
+      recorder.setHotkey(candidate);
+      renderHotkey(recorder.display, candidate);
+      stopRecording();
+      setDirty(true);
+      setStatus(recorder.capturedMessage, "ok");
     },
     true,
   );

@@ -933,28 +933,13 @@ fn stream_text(
     );
 }
 
-/// Find the shipped catalog: app resources first, then the source tree, then
+/// Find a shipped catalog: app resources first, then the source tree, then
 /// the app data folder (for a hand-placed copy).
-fn resolve_catalog_path(resource_dir: Option<&PathBuf>, app_dir: &Path) -> PathBuf {
-    if let Some(dir) = resource_dir {
-        let candidate =
-            crate::speech::piper::strip_windows_verbatim(dir.join(catalog::CATALOG_FILE_NAME));
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(catalog::CATALOG_FILE_NAME);
-    if manifest.is_file() {
-        return manifest;
-    }
-
-    app_dir.join(catalog::CATALOG_FILE_NAME)
-}
-
-/// Find the shipped dictation model catalog using the same lookup order.
-fn resolve_dictation_catalog_path(resource_dir: Option<&PathBuf>, app_dir: &Path) -> PathBuf {
-    let file_name = dictation::catalog::CATALOG_FILE_NAME;
+fn resolve_catalog_path(
+    file_name: &str,
+    resource_dir: Option<&PathBuf>,
+    app_dir: &Path,
+) -> PathBuf {
     if let Some(dir) = resource_dir {
         let candidate = crate::speech::piper::strip_windows_verbatim(dir.join(file_name));
         if candidate.is_file() {
@@ -1128,7 +1113,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let config_path = app_dir.join("config.json");
             let default_voice_path = resolve_default_voice_path(app, &app_dir);
 
-            let loaded_cfg = match config::load_or_create(&config_path, &default_voice_path) {
+            let mut config_warnings = Vec::new();
+            let mut loaded_cfg = match config::load_or_create(&config_path, &default_voice_path) {
                 Ok(outcome) => {
                     tracing::info!(
                         config_path = %config_path.display(),
@@ -1141,9 +1127,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         beep = outcome.config.beep,
                         "Loaded configuration"
                     );
-                    if !outcome.warnings.is_empty() {
-                        notify_user(app.handle(), &outcome.warnings.join("\n"));
-                    }
+                    config_warnings = outcome.warnings;
                     outcome.config
                 }
                 Err(err) => {
@@ -1191,7 +1175,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let (python_exe, python_path) =
                 PiperEngine::resolve_python_env(resource_dir.as_deref(), Some(&app_dir));
 
-            let catalog_path = resolve_catalog_path(resource_dir.as_ref(), &app_dir);
+            let catalog_path =
+                resolve_catalog_path(catalog::CATALOG_FILE_NAME, resource_dir.as_ref(), &app_dir);
             let voice_catalog = match catalog::VoiceCatalog::load(&catalog_path) {
                 Ok((voice_catalog, warnings)) => {
                     for warning in &warnings {
@@ -1229,8 +1214,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
             };
 
-            let dictation_catalog_path =
-                resolve_dictation_catalog_path(resource_dir.as_ref(), &app_dir);
+            let dictation_catalog_path = resolve_catalog_path(
+                dictation::catalog::CATALOG_FILE_NAME,
+                resource_dir.as_ref(),
+                &app_dir,
+            );
             let dictation_catalog =
                 match dictation::catalog::DictationCatalog::load(&dictation_catalog_path) {
                     Ok((dictation_catalog, warnings)) => {
@@ -1257,6 +1245,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         dictation::catalog::DictationCatalog::default()
                     }
                 };
+
+            let (dictation_model, model_warning) = dictation_catalog
+                .resolve_configured(&loaded_cfg.dictation_model, config::DEFAULT_DICTATION_MODEL);
+            loaded_cfg.dictation_model = dictation_model;
+            if let Some(message) = model_warning {
+                tracing::warn!("{message}");
+                config_warnings.push(message);
+            }
+            if !config_warnings.is_empty() {
+                notify_user(app.handle(), &config_warnings.join("\n"));
+            }
 
             app.manage(AppSettings {
                 config: Mutex::new(loaded_cfg.clone()),

@@ -38,7 +38,7 @@ pub struct DictationModelView {
     pub size_bytes: u64,
     pub license: String,
     pub homepage: String,
-    /// True when the model file exists in the models folder.
+    /// True when the model file exists with the pinned size and SHA-256.
     pub installed: bool,
     /// Model path when installed.
     pub installed_path: Option<String>,
@@ -50,10 +50,27 @@ impl DictationModelEntry {
         models_dir.join(&self.file_name)
     }
 
+    /// True when the model file matches the catalog size and SHA-256.
+    pub fn is_installed_in(&self, models_dir: &Path) -> bool {
+        crate::download::file_matches(
+            &self.model_path_in(models_dir),
+            self.size_bytes,
+            &self.sha256,
+        )
+    }
+
+    /// Fast existence check for the hotkey path: the file must have the pinned
+    /// size. Full SHA-256 verification runs in Settings and on download.
+    fn has_installed_size(&self, models_dir: &Path) -> bool {
+        fs::metadata(self.model_path_in(models_dir))
+            .map(|meta| meta.is_file() && meta.len() == self.size_bytes)
+            .unwrap_or(false)
+    }
+
     /// Build the view shown in the settings window.
     pub fn view(&self, models_dir: &Path) -> DictationModelView {
         let path = self.model_path_in(models_dir);
-        let installed = path.is_file();
+        let installed = self.is_installed_in(models_dir);
         DictationModelView {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -87,11 +104,31 @@ impl DictationCatalog {
     }
 
     /// Path of an installed model, or `None` when the id is unknown or its
-    /// file is missing.
+    /// file is missing or has the wrong size.
+    ///
+    /// Only the pinned size is checked here so pressing the dictation hotkey
+    /// never hashes a large model; `views` also verifies SHA-256.
     pub fn installed_model_path(&self, id: &str, models_dir: &Path) -> Option<PathBuf> {
         let entry = self.find(id)?;
-        let path = entry.model_path_in(models_dir);
-        path.is_file().then_some(path)
+        entry
+            .has_installed_size(models_dir)
+            .then(|| entry.model_path_in(models_dir))
+    }
+
+    /// Resolve an id from `config.json` against this catalog.
+    ///
+    /// Returns the canonical entry id, or `fallback` plus a warning when the
+    /// configured id is not in the catalog.
+    pub fn resolve_configured(&self, requested: &str, fallback: &str) -> (String, Option<String>) {
+        if let Some(entry) = self.find(requested) {
+            return (entry.id.clone(), None);
+        }
+        (
+            fallback.to_string(),
+            Some(format!(
+                "Unknown 'dictation_model' in config.json; using default '{fallback}'"
+            )),
+        )
     }
 
     /// Build the list shown in the settings window.
@@ -389,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn views_report_installed_models() {
+    fn views_require_a_verified_model_file() {
         let dir = std::env::temp_dir().join(format!(
             "speakit-dictation-catalog-views-{}",
             std::process::id()
@@ -397,7 +434,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create dir");
 
-        let entry = entry();
+        let mut entry = entry();
+        entry.size_bytes = 5;
+        entry.sha256 =
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".to_string();
         assert!(!entry.view(&dir).installed);
         assert_eq!(entry.view(&dir).installed_path, None);
         assert!(DictationCatalog {
@@ -406,23 +446,53 @@ mod tests {
         .installed_model_path("tiny.en", &dir)
         .is_none());
 
-        fs::write(dir.join("ggml-tiny.en.bin"), b"model").expect("write model");
+        fs::write(dir.join("ggml-tiny.en.bin"), b"hello").expect("write model");
         let view = entry.view(&dir);
         assert!(view.installed);
         assert!(view
             .installed_path
             .as_deref()
             .is_some_and(|path| path.ends_with("ggml-tiny.en.bin")));
-        assert_eq!(view.size_bytes, 77_704_715);
+        assert_eq!(view.size_bytes, 5);
         assert_eq!(view.license, "MIT");
 
         let catalog = DictationCatalog {
-            entries: vec![entry],
+            entries: vec![entry.clone()],
         };
         assert!(catalog.installed_model_path("TINY.EN", &dir).is_some());
         assert!(catalog.installed_model_path("base.en", &dir).is_none());
 
+        fs::write(dir.join("ggml-tiny.en.bin"), b"world").expect("write same-size corrupt");
+        assert!(!entry.view(&dir).installed);
+        assert_eq!(entry.view(&dir).installed_path, None);
+
+        fs::write(dir.join("ggml-tiny.en.bin"), b"hi").expect("write truncated");
+        assert!(!entry.view(&dir).installed);
+        assert!(catalog.installed_model_path("tiny.en", &dir).is_none());
+
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn configured_model_id_resolves_against_the_catalog() {
+        let mut base = entry();
+        base.id = "base.en".to_string();
+        base.file_name = "ggml-base.en.bin".to_string();
+        base.url = MODEL_URL.replace("ggml-tiny.en.bin", "ggml-base.en.bin");
+        let tiny = entry();
+        let catalog = DictationCatalog {
+            entries: vec![base, tiny],
+        };
+
+        assert_eq!(
+            catalog.resolve_configured("TINY.EN", "base.en"),
+            ("tiny.en".to_string(), None)
+        );
+        let (fallback, warning) = catalog.resolve_configured("huge.en", "base.en");
+        assert_eq!(fallback, "base.en");
+        let warning = warning.expect("unknown model should warn");
+        assert!(warning.contains("dictation_model"));
+        assert!(warning.contains("base.en"));
     }
 
     #[test]
@@ -454,5 +524,16 @@ mod tests {
         assert_eq!(tiny.file_name, "ggml-tiny.en.bin");
         assert_eq!(tiny.size_bytes, 77_704_715);
         assert_eq!(tiny.sha256, MODEL_SHA);
+
+        let (fallback, warning) =
+            catalog.resolve_configured("huge.en", crate::config::DEFAULT_DICTATION_MODEL);
+        assert_eq!(fallback, "base.en");
+        let warning = warning.expect("unknown id warns");
+        assert!(warning.contains("dictation_model"));
+        assert!(warning.contains("base.en"));
+        assert_eq!(
+            catalog.resolve_configured("TINY.EN", crate::config::DEFAULT_DICTATION_MODEL),
+            ("tiny.en".to_string(), None)
+        );
     }
 }
