@@ -3,8 +3,9 @@
 SpeakIt reads selected text aloud and dictates speech to text on Windows. Select
 text in any app and press a hotkey to hear it in an offline Piper voice, or hold
 a key, speak, and release to write the transcript at the cursor with a local
-Whisper model. It lives in the tray, has one small settings window, and sends no
-data anywhere after downloads.
+Whisper model. It lives in the tray, has one small Settings window, and makes
+network requests only for hosted voice samples and voice or dictation model
+downloads.
 
 ## Install
 
@@ -14,7 +15,8 @@ data anywhere after downloads.
    rights.
 3. SpeakIt starts and opens Settings. Pick a voice, listen to a sample, then
    click **Download**. Download a dictation model from the **Dictation** view
-   when you want dictation. Downloads are the only network use.
+   when you want dictation. Hosted voice samples and model downloads are the
+   only network use.
 
 Requires Windows 10 or 11, x64.
 
@@ -37,47 +39,55 @@ Requires Windows 10 or 11, x64.
 
 The window has a sidebar with six views:
 
-- **Hotkey** — click **Record**, then press a combination with at least one
-  modifier (`Ctrl`, `Alt`, `Shift`, `Super`). Esc cancels.
-- **Dictation** — the hold-to-talk hotkey (same recorder rules, different from
-  the read hotkey), model cards for the English whisper models with download,
-  cancel and retry, and a short how-it-works note.
-- **Reading** — speed from `0.5` to `2.0`, volume from `0%` to `150%`, the max
-  character limit (longer selections are cut at the last sentence before the
-  limit), and the beep before and after each read.
-- **Voices** — pick a catalog voice or any voice already on this PC, **Rescan**
-  to pick up files added by hand, or **Preview** a voice before using it.
+- **General** — the **Read hotkey** and **Hold-to-talk hotkey** panels. Click
+  **Record**, then press a combination with at least one modifier (`Ctrl`,
+  `Alt`, `Shift`, `Super`). Esc cancels. The two hotkeys must be different.
+  Both panels also appear in **Dictation**, so you can change either hotkey
+  from either view.
+- **Reading** — the **Voice** panel (catalog voices, voices already on this PC,
+  **Rescan voices**, **Preview**, **Use**, **Download**, **Sample**, and an
+  **Add a voice from a file** note), the **Sound** panel (speed `0.5` to `2.0`,
+  volume `0%` to `150%`, max characters — longer selections are cut at the last
+  sentence before the limit — and the beep before and after each read), and a
+  **How reading works** guide.
+- **Dictation** — the same hotkey panels, **Models** cards for Base (English)
+  and Tiny (English) with download, cancel and retry, and a **How dictation
+  works** guide.
 - **Appearance** — **System** follows the Windows app theme, or pin **Light** or
-  **Dark**. The window changes as you pick; **Save** keeps it.
-- **About** — the version, a privacy note, the config, voices and models paths,
-  and links to the source, issue tracker, licence, third-party notices and
-  security policy.
+  **Dark**. The window changes as you pick; **Save changes** keeps it.
+- **What's New** — bundled offline highlights for the current and recent
+  releases, with the latest version marked **Latest**.
+- **About** — the version, a privacy note, the settings, voices and dictation
+  models paths, and links to the source code, issue tracker, licence,
+  third-party notices and security policy.
 
-Changes stay unsaved until you click **Save changes** (or press `Ctrl+S`).
-**Cancel** or `Esc` closes the window and discards them. Switching views or
-previewing a voice does not reset unsaved edits, and the footer stays visible on
-every view.
+Edits stay unsaved until you click **Save changes** (or press `Ctrl+S`), and the
+footer shows **Unsaved changes** while you have pending edits. **Cancel** or
+`Esc` closes the window and discards them. Switching views, previewing a voice
+or rescanning does not reset unsaved edits. Status and error messages share the
+footer row with **Cancel** and **Save changes** on every view.
 
 ## Voices
 
 SpeakIt scans `%APPDATA%\SpeakIt\voices` and the installed `voices` folder. To
 add a voice by hand, drop its `.onnx` file and matching `.onnx.json` sidecar
-into `%APPDATA%\SpeakIt\voices`, then click **Rescan**. Only files with both
-parts are listed, and each entry gets a friendly name such as
+into `%APPDATA%\SpeakIt\voices`, then click **Rescan voices**. Only files with
+both parts are listed, and each entry gets a friendly name such as
 `Amy (US English, medium)`.
 
 Catalog voices that are not installed offer **Download** and, when one exists,
 a hosted **Sample**. Installed voices, including ones added by hand, show
 **Preview** and **Use**. **Preview** speaks a short sample with the current
 speed and volume without changing the saved voice; press your normal hotkey to
-stop it. **Use** switches the voice at once.
+stop it. **Use** switches the voice and saves that choice at once, and
+downloading a catalog voice installs it and switches to it.
 
-Saved settings are written to `%APPDATA%\SpeakIt\config.json` and apply at
-once: a new hotkey works without a restart, speed, volume and max characters
-apply to the next read, and a new voice starts loading before the old one
-stops. If the new hotkey is already used by another app, or the new voice
-cannot load, nothing is saved and the previous hotkey, dictation hotkey and
-voice keep working.
+Other settings are written to `%APPDATA%\SpeakIt\config.json` when you click
+**Save changes** and apply without a restart: a new hotkey works right away,
+speed, volume, max characters and the beep apply to the next read, and a new
+dictation model is used for the next dictation. If a new hotkey is already used
+by another app, or the new voice cannot load, nothing is saved and the previous
+hotkey, dictation hotkey and voice keep working.
 
 ## Dictation
 
@@ -97,7 +107,9 @@ ignored.
 - Selected text is read through the clipboard and is never logged or sent.
 - Dictated audio is processed locally and is never logged, sent or written to
   disk. Transcripts are not logged; logs hold lengths and timings only.
-- Reads and dictation are fully offline after their model downloads.
+- Reads and dictation are fully offline after their model downloads. Hosted
+  voice samples and the voice and dictation model downloads are the only
+  network use.
 - Settings, logs, voices and dictation models stay in `%APPDATA%\SpeakIt`.
 
 ## Build from source
