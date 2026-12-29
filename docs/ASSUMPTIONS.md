@@ -349,3 +349,10 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Sidebar note wraps naturally.** The forced `<br />` in `.sidebar-note` is removed; the note is a single sentence that wraps by available width.
 - **What's New adds 0.12.1.** The static release list gains a latest 0.12.1 card; 0.12.0, 0.11.2 and 0.11.0 stay below it. No backend, command or config changes.
 - **Installer size (measured 2026-12-30):** 0.12.1 is **36,087,577 B** (34.42 MiB), under the 40 MiB gate. SHA-256 `6D8E8F66C0F1F63D4D71CA1527B4AA9E2E706CC432D5310BEAC79ED41CB8D98D`.
+
+### Landing page refresh (issue #38, 2026-12-30)
+
+- **Source location:** the landing page lives in `site/` on the `feat/landing-page-29` branch; `main` had no `site/` files. The branch was synced with `main` before editing so it carries the current app version and docs.
+- **Current product copy:** the hero, meta tags, feature grid and FAQ now cover both reading (`Ctrl+Alt+R`, offline Piper voices) and dictation (`Ctrl+Alt+D`, local Whisper Base/Tiny models). The page reflects the six Settings sections (General, Reading, Dictation, Appearance, What's New, About), the shared hotkeys in General and Dictation, and the offline What's New page.
+- **Download link:** hero and footer point at `v0.12.1/SpeakIt_0.12.1_x64-setup.exe` and say "About 35 MB" (actual 36,087,577 B). Because the repository had GitHub Releases only through v0.10.0, v0.12.1 was published as a GitHub Release with the archived installer so the link resolves.
+- **Static site scope:** no build step, no new dependencies, no app version bump. Only `site/index.html` and `docs/ASSUMPTIONS.md` changed; CSS/JS, `vercel.json` and `.vercelignore` stay as they were. Theme switching and the shared design tokens still match Settings.

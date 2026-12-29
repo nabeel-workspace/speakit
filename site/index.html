@@ -4,15 +4,15 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>SpeakIt: offline text-to-speech for Windows</title>
+    <title>SpeakIt: offline text-to-speech and dictation for Windows</title>
     <meta
       name="description"
-      content="Select text in any app, press Ctrl+Alt+R, and hear it in an offline Piper voice. A small Windows tray app with no account and no telemetry."
+      content="Select text and press Ctrl+Alt+R to hear it in an offline Piper voice, or hold Ctrl+Alt+D to dictate with a local Whisper model. A small Windows tray app with no account and no telemetry."
     />
     <meta property="og:title" content="SpeakIt: Select. Press. Hear it." />
     <meta
       property="og:description"
-      content="Offline text-to-speech for Windows. Select text in any app, press Ctrl+Alt+R, and hear it in a local Piper voice."
+      content="Offline text-to-speech and dictation for Windows. Read text with a local Piper voice or hold to dictate with Whisper. No account, no telemetry."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary" />
@@ -47,6 +47,7 @@
       <div class="header-tools">
         <nav class="header-nav" aria-label="Sections">
           <a href="#features">Features</a>
+          <a href="#settings">Settings</a>
           <a href="#faq">Questions</a>
         </nav>
 
@@ -114,8 +115,9 @@
         <div class="hero-copy">
           <h1 id="hero-title">Select. Press. Hear it.</h1>
           <p class="hero-sub">
-            Offline text-to-speech for Windows. Select text in any app, press Ctrl+Alt+R,
-            and hear it in a local Piper voice.
+            Offline text-to-speech and dictation for Windows. Select text and press
+            Ctrl+Alt+R to hear it in a local Piper voice, or hold Ctrl+Alt+D and speak to
+            write the transcript at your cursor.
           </p>
         </div>
 
@@ -123,12 +125,12 @@
           <div class="stack-row">
             <span class="stack-label">Installer</span>
             <span class="stack-value">
-              <code>SpeakIt_0.10.0_x64-setup.exe</code>
-              <span class="stack-note">Windows 10 or 11 · About 34 MB</span>
+              <code>SpeakIt_0.12.1_x64-setup.exe</code>
+              <span class="stack-note">Windows 10 or 11 · About 35 MB</span>
             </span>
             <a
               class="btn btn-primary stack-action"
-              href="https://github.com/nabeel-workspace/speakit/releases/download/v0.10.0/SpeakIt_0.10.0_x64-setup.exe"
+              href="https://github.com/nabeel-workspace/speakit/releases/download/v0.12.1/SpeakIt_0.12.1_x64-setup.exe"
             >
               <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
                 <path
@@ -171,19 +173,19 @@
 
       <section class="section" id="features" aria-labelledby="features-title">
         <div class="panel feature-panel">
-          <h2 class="panel-heading" id="features-title">What one press does</h2>
+          <h2 class="panel-heading" id="features-title">What two hotkeys do</h2>
           <ul class="facts">
             <li><strong>Open source</strong><span>MIT licensed</span></li>
-            <li><strong>Offline</strong><span>Reads need no network</span></li>
+            <li><strong>Offline</strong><span>Models run locally</span></li>
             <li><strong>Private</strong><span>Text is never logged</span></li>
             <li><strong>Free</strong><span>No account</span></li>
           </ul>
           <div class="features">
             <article class="feature">
-              <h3>One hotkey, any app</h3>
+              <h3>Read any selected text</h3>
               <p>
                 Select text in a browser, PDF or editor, press Ctrl+Alt+R, and a waveform
-                pill appears on the active monitor.
+                pill appears on the active monitor. Press again to stop or switch.
               </p>
               <ul class="feature-tags" aria-label="Details">
                 <li>Ctrl+Alt+R</li>
@@ -192,10 +194,23 @@
               </ul>
             </article>
             <article class="feature">
+              <h3>Hold to dictate</h3>
+              <p>
+                Put the cursor where the text should go, hold Ctrl+Alt+D, speak, and
+                release. The transcript is pasted at the cursor and your clipboard is put
+                back.
+              </p>
+              <ul class="feature-tags" aria-label="Details">
+                <li>Ctrl+Alt+D</li>
+                <li>Clipboard restored</li>
+                <li>Up to 120 seconds</li>
+              </ul>
+            </article>
+            <article class="feature">
               <h3>Offline Piper voices</h3>
               <p>
                 Amy and Fortune download once, then work offline. Drop an ONNX pair into
-                the voices folder to add your own.
+                the voices folder to add your own, or rescan when you add files by hand.
               </p>
               <ul class="feature-tags" aria-label="Details">
                 <li>Amy</li>
@@ -204,26 +219,124 @@
               </ul>
             </article>
             <article class="feature">
-              <h3>Your clipboard comes back</h3>
+              <h3>Local Whisper dictation</h3>
               <p>
-                SpeakIt reads the selection through the clipboard, then restores your
-                clipboard after each read. Press again to stop or switch.
+                Download Base for accuracy or Tiny for speed. Audio stays in memory only
+                and is never written to disk; the chosen model loads once and stays ready.
               </p>
               <ul class="feature-tags" aria-label="Details">
-                <li>Clipboard restored</li>
-                <li>Stop or switch</li>
+                <li>Base</li>
+                <li>Tiny</li>
+                <li>English models</li>
+              </ul>
+            </article>
+            <article class="feature">
+              <h3>A small Settings window</h3>
+              <p>
+                Six clear sections: General, Reading, Dictation, Appearance, What's New
+                and About. Changes apply when you click Save changes, with one consistent
+                footer on every page.
+              </p>
+              <ul class="feature-tags" aria-label="Details">
+                <li>Six sections</li>
+                <li>Save and Cancel</li>
+                <li>Offline release notes</li>
               </ul>
             </article>
             <article class="feature">
               <h3>Your text stays local</h3>
               <p>
-                Selected text is never logged or sent. Logs keep text length only.
-                Settings and logs stay in %APPDATA%\SpeakIt.
+                Selected text and dictated audio are never logged or sent. Logs keep
+                length and timing only. Settings, voices and models stay in
+                %APPDATA%\SpeakIt.
               </p>
               <ul class="feature-tags" aria-label="Details">
                 <li>No telemetry</li>
                 <li>Length only</li>
                 <li>%APPDATA%</li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="settings" aria-labelledby="settings-title">
+        <div class="panel feature-panel">
+          <h2 class="panel-heading" id="settings-title">Six sections in Settings</h2>
+          <div class="features">
+            <article class="feature">
+              <h3>General</h3>
+              <p>
+                Record the Read hotkey and the Hold-to-talk hotkey. Both hotkey panels
+                also appear in Dictation, so you can change them from either place.
+              </p>
+              <ul class="feature-tags" aria-label="Details">
+                <li>Read hotkey</li>
+                <li>Hold-to-talk hotkey</li>
+                <li>Conflict check</li>
+              </ul>
+            </article>
+            <article class="feature">
+              <h3>Reading</h3>
+              <p>
+                Pick or download a voice, then tune speed, volume, max characters and the
+                beep before and after a read. A short "How reading works" guide sits at
+                the bottom.
+              </p>
+              <ul class="feature-tags" aria-label="Details">
+                <li>Voice catalog</li>
+                <li>Speed and volume</li>
+                <li>Max characters and beep</li>
+              </ul>
+            </article>
+            <article class="feature">
+              <h3>Dictation</h3>
+              <p>
+                Choose an English Whisper model, download it on request, and change the
+                hold-to-talk hotkey. The "How dictation works" guide explains the
+                clipboard-safe paste.
+              </p>
+              <ul class="feature-tags" aria-label="Details">
+                <li>Base and Tiny models</li>
+                <li>Download on request</li>
+                <li>How dictation works</li>
+              </ul>
+            </article>
+            <article class="feature">
+              <h3>Appearance</h3>
+              <p>
+                Follow the Windows app theme with System, or pin Light or Dark. The
+                Settings window changes as you choose; Save changes keeps it.
+              </p>
+              <ul class="feature-tags" aria-label="Details">
+                <li>System</li>
+                <li>Light</li>
+                <li>Dark</li>
+              </ul>
+            </article>
+            <article class="feature">
+              <h3>What's New</h3>
+              <p>
+                Bundled release highlights for the current and recent versions, with the
+                latest release marked. It is static text inside the app and works offline.
+              </p>
+              <ul class="feature-tags" aria-label="Details">
+                <li>Current version marked</li>
+                <li>Recent releases</li>
+                <li>Works offline</li>
+              </ul>
+            </article>
+            <article class="feature">
+              <h3>About</h3>
+              <p>
+                See the version and privacy note, plus the config, voices and models
+                paths. Links open the source, issues, licence, notices and security
+                policy.
+              </p>
+              <ul class="feature-tags" aria-label="Details">
+                <li>File paths</li>
+                <li>Privacy note</li>
+                <li>Project links</li>
               </ul>
             </article>
           </div>
@@ -236,35 +349,56 @@
           <div class="faq-list">
             <details>
               <summary>What does SpeakIt need?</summary>
-              <p>Windows 10 or 11, x64. It installs per user and needs no admin rights.</p>
-            </details>
-            <details>
-              <summary>Which apps work?</summary>
-              <p>Any app where Ctrl+C works, including browsers, PDF readers, editors and Office apps.</p>
-            </details>
-            <details>
-              <summary>Can I change the hotkey?</summary>
               <p>
-                Yes. Open Settings, click Record, then press a combination with at least
-                one modifier. Esc cancels.
+                Windows 10 or 11, x64. It installs per user and needs no admin rights.
+              </p>
+            </details>
+            <details>
+              <summary>How do I read text aloud?</summary>
+              <p>
+                Select text in any app and press Ctrl+Alt+R. Press it again to stop, or
+                select other text and press it to switch. SpeakIt reads the selection
+                through the clipboard and restores your clipboard afterward.
+              </p>
+            </details>
+            <details>
+              <summary>How does dictation work?</summary>
+              <p>
+                Put the cursor where the text should go, hold Ctrl+Alt+D and speak, then
+                release. SpeakIt pastes the transcript at the cursor and restores your
+                clipboard. The first dictation loads the chosen model into memory; later
+                ones start faster.
+              </p>
+            </details>
+            <details>
+              <summary>Can I change the hotkeys?</summary>
+              <p>
+                Yes. Open General or Dictation and click Record next to either hotkey,
+                then press a combination with at least one modifier. Esc cancels. The
+                Read and Hold-to-talk hotkeys must be different.
               </p>
             </details>
             <details>
               <summary>What uses the network?</summary>
-              <p>Only voice previews and downloads. Reads stay offline once a voice is installed.</p>
+              <p>
+                Only hosted voice samples and voice or dictation model downloads. Once
+                the models are installed, reads and dictation stay offline.
+              </p>
             </details>
             <details>
-              <summary>Where are settings and logs?</summary>
+              <summary>Where are settings, voices and models?</summary>
               <p>
-                Both live in <code>%APPDATA%\SpeakIt</code>. Logs record text length only,
-                never the selected text.
+                Everything lives in <code>%APPDATA%\SpeakIt</code>: the config, logs,
+                voices and dictation models. Logs record lengths and timings only, never
+                the selected text or dictated audio.
               </p>
             </details>
             <details>
               <summary>Is SpeakIt free?</summary>
               <p>
-                Yes. The source is MIT licensed; the bundled Piper runtime is GPL-3.0 and
-                the Amy voice is CC BY 4.0.
+                Yes. The source is MIT licensed; the bundled Piper runtime is GPL-3.0,
+                whisper.cpp is MIT and the Amy voice is CC BY 4.0. See the third-party
+                notices for the full list.
               </p>
             </details>
           </div>
@@ -275,7 +409,7 @@
     <footer class="site-footer">
       <nav class="footer-links" aria-label="Project">
         <a
-          href="https://github.com/nabeel-workspace/speakit/releases/download/v0.10.0/SpeakIt_0.10.0_x64-setup.exe"
+          href="https://github.com/nabeel-workspace/speakit/releases/download/v0.12.1/SpeakIt_0.12.1_x64-setup.exe"
           >Download</a
         >
         <a href="https://github.com/nabeel-workspace/speakit">Source</a>
@@ -288,7 +422,7 @@
         <a href="https://github.com/nabeel-workspace/speakit/security/policy">Security</a>
       </nav>
       <p class="footer-legal">
-        Source MIT · Piper runtime GPL-3.0 · Amy voice CC BY 4.0
+        Source MIT · Piper runtime GPL-3.0 · whisper.cpp MIT · Amy voice CC BY 4.0
       </p>
     </footer>
 
