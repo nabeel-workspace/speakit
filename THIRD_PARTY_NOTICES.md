@@ -9,6 +9,8 @@ components with their own licences.
 | --- | --- | --- |
 | Piper TTS (`piper-tts` 1.8.0), bundled in the installer | GPL-3.0 | https://github.com/OHF-Voice/piper1-gpl |
 | Piper voice models, downloaded on request from the catalog | Per voice, listed in `src-tauri/voices-catalog.json` | https://huggingface.co/rhasspy/piper-voices |
+| whisper-rs (`whisper-rs-sys` with whisper.cpp 1.8.3), statically linked into the app | MIT (whisper.cpp); whisper-rs is Unlicense | https://github.com/ggerganov/whisper.cpp |
+| Whisper dictation models, downloaded on request from the catalog | MIT, listed in `src-tauri/dictation-models.json` | https://huggingface.co/ggerganov/whisper.cpp |
 
 The installer ships the Piper runtime as a separate Python package. The GPL-3.0
 terms apply to that runtime and its files. The Piper source is available at the
@@ -33,6 +35,7 @@ direct dependencies are:
 | enigo | MIT |
 | reqwest | MIT or Apache-2.0 |
 | rodio | MIT or Apache-2.0 |
+| whisper-rs | Unlicense (bundles whisper.cpp, MIT) |
 | serde, serde_json | MIT or Apache-2.0 |
 | sha2 | MIT or Apache-2.0 |
 | tracing, tracing-appender, tracing-subscriber | MIT |

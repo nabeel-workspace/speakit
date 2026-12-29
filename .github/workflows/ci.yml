@@ -15,6 +15,9 @@ jobs:
           # Pin the toolchain so a new stable lint cannot turn main red
           # without a code change. Bump this with the release toolchain.
           components: rustfmt, clippy
+      - name: Configure build environment
+        shell: pwsh
+        run: . ./scripts/build-env.ps1
       - name: Format
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - name: Lint

@@ -10,6 +10,15 @@
     hotkeyDisplay: $("hotkey-display"),
     hotkeyHint: $("hotkey-hint"),
     recordBtn: $("record-btn"),
+    dictationHotkeyDisplay: $("dictation-hotkey-display"),
+    dictationHotkeyHint: $("dictation-hotkey-hint"),
+    dictationRecordBtn: $("dictation-record-btn"),
+    hotkeyPanels: $("hotkey-panels"),
+    generalHotkeySlot: $("general-hotkey-slot"),
+    dictationHotkeySlot: $("dictation-hotkey-slot"),
+    dictationModelList: $("dictation-model-list"),
+    dictationSummary: $("dictation-summary"),
+    modelsPath: $("models-path"),
     speed: $("speed"),
     speedValue: $("speed-value"),
     volume: $("volume"),
@@ -47,7 +56,9 @@
   };
 
   const DEFAULT_HINT =
-    "Click Record, then press a combination with at least one modifier. Esc cancels.";
+    "Select text, press this to hear it. Click Record, then press a combination with at least one modifier. Esc cancels.";
+  const DICTATION_HINT =
+    "Click Record, then press a combination with at least one modifier. Esc cancels. Hold it while you speak.";
   const MAX_CHARS_MESSAGE =
     "Max characters must be a whole number of 1 or more.";
   const THEME_KEY = "speakit-theme";
@@ -101,21 +112,52 @@
   };
 
   let recording = false;
+  let activeRecorder = null;
   let dirty = false;
   let busy = false;
   let sampleBusy = false;
   let currentHotkey = "Ctrl+Alt+R";
+  let currentDictationHotkey = "Ctrl+Alt+D";
+  let currentDictationModel = "base.en";
+  let dictationModels = [];
+  let dictationModelsDir = "";
   let currentVoicePath = "";
   let savedTheme = "system";
   let currentTheme = "system";
   let catalog = [];
   let installedVoices = [];
   let downloads = new Map();
+  let modelDownloads = new Map();
   let downloadBusy = false;
   let previewPath = "";
   let maxCharsTouched = false;
   const cancelRequested = new Set();
   let didInitialView = false;
+
+  const RECORDERS = {
+    read: {
+      button: els.recordBtn,
+      display: els.hotkeyDisplay,
+      hint: els.hotkeyHint,
+      defaultHint: DEFAULT_HINT,
+      otherHotkey: () => currentDictationHotkey,
+      setHotkey: (value) => {
+        currentHotkey = value;
+      },
+      capturedMessage: "Hotkey captured. Save changes to apply it.",
+    },
+    dictation: {
+      button: els.dictationRecordBtn,
+      display: els.dictationHotkeyDisplay,
+      hint: els.dictationHotkeyHint,
+      defaultHint: DICTATION_HINT,
+      otherHotkey: () => currentHotkey,
+      setHotkey: (value) => {
+        currentDictationHotkey = value;
+      },
+      capturedMessage: "Dictation hotkey captured. Save changes to apply it.",
+    },
+  };
 
   const formatSpeed = (value) => `${Number(value).toFixed(2)}×`;
   const formatVolume = (value) => `${Math.round(Number(value) * 100)}%`;
@@ -192,6 +234,16 @@
   function showPage(page) {
     if (!els.pages.some((view) => view.id === `view-${page}`)) return;
 
+    const hotkeySlot =
+      page === "dictation"
+        ? els.dictationHotkeySlot
+        : page === "general"
+          ? els.generalHotkeySlot
+          : null;
+    if (hotkeySlot && els.hotkeyPanels.parentElement !== hotkeySlot) {
+      hotkeySlot.append(els.hotkeyPanels);
+    }
+
     for (const view of els.pages) {
       view.hidden = view.id !== `view-${page}`;
     }
@@ -240,12 +292,20 @@
 
   function syncActions() {
     const valid = maxCharsValue() !== null;
-    const canSave = dirty && !busy && valid && Boolean(currentVoicePath);
+    const hotkeysReady =
+      Boolean(currentHotkey) &&
+      Boolean(currentDictationHotkey) &&
+      Boolean(currentDictationModel) &&
+      !hotkeysConflict(currentHotkey, currentDictationHotkey);
+    const canSave =
+      dirty && !busy && valid && hotkeysReady && Boolean(currentVoicePath);
     els.saveBtn.disabled = !canSave;
     if (!currentVoicePath) {
       els.saveBtn.title = "Choose a voice first.";
     } else if (!valid) {
       els.saveBtn.title = "Fix the highlighted field first.";
+    } else if (!hotkeysReady) {
+      els.saveBtn.title = "Read and dictation hotkeys must be different.";
     } else {
       els.saveBtn.title = "";
     }
@@ -257,20 +317,202 @@
     syncActions();
   }
 
-  function renderHotkey(hotkey) {
-    els.hotkeyDisplay.replaceChildren();
-    els.hotkeyDisplay.setAttribute("aria-label", hotkey);
+  function renderHotkey(display, hotkey) {
+    display.replaceChildren();
+    display.setAttribute("aria-label", hotkey);
     hotkey.split("+").forEach((part, index) => {
       if (index > 0) {
         const plus = document.createElement("span");
         plus.className = "plus";
         plus.textContent = "+";
-        els.hotkeyDisplay.append(plus);
+        display.append(plus);
       }
       const key = document.createElement("kbd");
       key.textContent = part;
-      els.hotkeyDisplay.append(key);
+      display.append(key);
     });
+  }
+
+  function normalizeHotkey(hotkey) {
+    const tokens = String(hotkey ?? "")
+      .split("+")
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean);
+    const modifierAliases = {
+      ctrl: "ctrl",
+      control: "ctrl",
+      cmdorctrl: "ctrl",
+      cmdorcontrol: "ctrl",
+      commandorcontrol: "ctrl",
+      commandorctrl: "ctrl",
+      alt: "alt",
+      option: "alt",
+      shift: "shift",
+      super: "super",
+      cmd: "super",
+      command: "super",
+    };
+    const modifiers = [];
+    const keys = [];
+    for (const token of tokens) {
+      if (modifierAliases[token]) modifiers.push(modifierAliases[token]);
+      else keys.push(token);
+    }
+    modifiers.sort();
+    return [...new Set(modifiers), ...keys].join("+");
+  }
+
+  function hotkeysConflict(first, second) {
+    return Boolean(first) && Boolean(second) && normalizeHotkey(first) === normalizeHotkey(second);
+  }
+
+  function modelDownloadState(id) {
+    return modelDownloads.get(id) || { state: "idle" };
+  }
+
+  function dictationModelName(id) {
+    const entry = dictationModels.find((model) => model.id === id);
+    return entry ? entry.name : id;
+  }
+
+  function progressPercent(progress) {
+    return progress.total
+      ? Math.min(
+          100,
+          Math.round((progress.downloaded / progress.total) * 100),
+        )
+      : 0;
+  }
+
+  function installedTag() {
+    const tag = document.createElement("span");
+    tag.className = "tag tag-success";
+    tag.textContent = "Installed";
+    return tag;
+  }
+
+  function appendDownloadProgress(item, progress) {
+    const running =
+      progress.state === "downloading" || progress.state === "verifying";
+    if (running) {
+      const percent = progressPercent(progress);
+      const wrap = document.createElement("div");
+      wrap.className = "progress";
+      const track = document.createElement("div");
+      track.className = "progress-track";
+      const bar = document.createElement("div");
+      bar.className = "progress-bar";
+      bar.style.width = `${percent}%`;
+      track.append(bar);
+      const label = document.createElement("span");
+      label.textContent =
+        progress.state === "verifying"
+          ? "Checking…"
+          : `${percent}% · ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`;
+      wrap.append(track, label);
+      item.append(wrap);
+    } else if (progress.state === "failed" && progress.message) {
+      const error = document.createElement("p");
+      error.className = "voice-error";
+      error.textContent = progress.message;
+      item.append(error);
+    }
+  }
+
+  function renderDictationModels() {
+    els.dictationModelList.replaceChildren();
+    const selected = dictationModels.find((model) => model.id === currentDictationModel);
+    const ready = Boolean(selected && selected.installed);
+    els.dictationSummary.textContent = ready
+      ? "Ready"
+      : dictationModels.some((model) => model.installed)
+        ? "Download selected model"
+        : "Download needed";
+    els.dictationSummary.className = ready ? "tag tag-success" : "tag tag-muted";
+
+    for (const model of dictationModels) {
+      const item = document.createElement("li");
+      item.className = "voice-card model-card";
+      item.dataset.selected = model.id === currentDictationModel ? "true" : "false";
+
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.className = "model-radio";
+      radio.name = "dictation-model";
+      radio.value = model.id;
+      radio.id = `dictation-model-${model.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+      radio.checked = model.id === currentDictationModel;
+      radio.setAttribute("aria-label", `Use ${model.name}`);
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        currentDictationModel = model.id;
+        renderDictationModels();
+        syncActions();
+        setDirty(true);
+        setStatus(`${model.name} selected. Save changes to use it.`, "ok");
+      });
+
+      const info = document.createElement("div");
+      info.className = "voice-info";
+
+      const title = document.createElement("div");
+      title.className = "voice-title";
+      const label = document.createElement("label");
+      label.htmlFor = radio.id;
+      const name = document.createElement("strong");
+      name.textContent = model.name;
+      label.append(name);
+      title.append(label);
+      if (model.installed) title.append(installedTag());
+
+      const description = document.createElement("p");
+      description.className = "voice-meta";
+      description.textContent = model.description;
+
+      const meta = document.createElement("p");
+      meta.className = "voice-meta";
+      meta.textContent = [formatBytes(model.sizeBytes), "English"]
+        .filter(Boolean)
+        .join(" · ");
+
+      const links = document.createElement("p");
+      links.className = "voice-links";
+      links.append(document.createTextNode(model.license || "Licence not stated"));
+      if (model.homepage) {
+        links.append(document.createTextNode(" · "));
+        links.append(linkNode("Source", model.homepage));
+      }
+
+      info.append(title, description, meta, links);
+
+      const actions = document.createElement("div");
+      actions.className = "voice-actions";
+      const progress = modelDownloadState(model.id);
+      const running =
+        progress.state === "downloading" || progress.state === "verifying";
+
+      if (running) {
+        actions.append(
+          actionButton("Cancel", "btn btn-small", () =>
+            cancelDownload(model.id, true),
+          ),
+        );
+      } else if (!model.installed) {
+        actions.append(
+          actionButton(
+            progress.state === "failed" ? "Retry" : "Download",
+            "btn btn-small btn-primary",
+            () => downloadModel(model.id),
+            downloadBusy || busy,
+          ),
+        );
+      }
+
+      item.append(radio, info, actions);
+      appendDownloadProgress(item, progress);
+
+      els.dictationModelList.append(item);
+    }
   }
 
   function catalogName(id) {
@@ -317,12 +559,7 @@
       const name = document.createElement("strong");
       name.textContent = voice.name;
       title.append(name);
-      if (voice.installed) {
-        const installed = document.createElement("span");
-        installed.className = "tag tag-success";
-        installed.textContent = "Installed";
-        title.append(installed);
-      }
+      if (voice.installed) title.append(installedTag());
 
       const meta = document.createElement("p");
       meta.className = "voice-meta";
@@ -401,35 +638,7 @@
       }
 
       item.append(info, actions);
-
-      if (running) {
-        const percent = progress.total
-          ? Math.min(
-              100,
-              Math.round((progress.downloaded / progress.total) * 100),
-            )
-          : 0;
-        const wrap = document.createElement("div");
-        wrap.className = "progress";
-        const track = document.createElement("div");
-        track.className = "progress-track";
-        const bar = document.createElement("div");
-        bar.className = "progress-bar";
-        bar.style.width = `${percent}%`;
-        track.append(bar);
-        const label = document.createElement("span");
-        label.textContent =
-          progress.state === "verifying"
-            ? "Checking…"
-            : `${percent}% · ${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`;
-        wrap.append(track, label);
-        item.append(wrap);
-      } else if (progress.state === "failed" && progress.message) {
-        const error = document.createElement("p");
-        error.className = "voice-error";
-        error.textContent = progress.message;
-        item.append(error);
-      }
+      appendDownloadProgress(item, progress);
 
       els.catalogList.append(item);
     }
@@ -585,50 +794,114 @@
     }
   }
 
-  async function downloadVoice(id) {
+  async function runDownload({ id, store, command, label, onSuccess }) {
     if (!invoke || downloadBusy) return;
     downloadBusy = true;
     cancelRequested.delete(id);
-    downloads.set(id, { state: "downloading", downloaded: 0, total: 0 });
-    renderCatalog();
-    setStatus(`Downloading ${catalogName(id)}…`);
+    store.set(id, { state: "downloading", downloaded: 0, total: 0 });
+    renderVoices();
+    renderDictationModels();
+    setStatus(`Downloading ${label(id)}…`);
 
     try {
-      const outcome = await invoke("download_voice", { id });
+      const outcome = await invoke(command, { id });
       cancelRequested.delete(id);
-      downloads.set(id, { state: "installed" });
+      store.set(id, { state: "installed" });
       downloadBusy = false;
-      await useVoice(
-        outcome.modelPath,
-        `Downloaded ${catalogName(id)}. Reads use it now.`,
-      );
+      await onSuccess(outcome);
     } catch (err) {
       if (cancelRequested.has(id)) {
         cancelRequested.delete(id);
-        downloads.set(id, { state: "idle" });
+        store.set(id, { state: "idle" });
         setStatus("Download cancelled. No files were kept.");
       } else {
-        downloads.set(id, { state: "failed", message: errorText(err) });
+        store.set(id, { state: "failed", message: errorText(err) });
         setStatus(errorText(err), "error");
       }
     } finally {
       downloadBusy = false;
       renderVoices();
+      renderDictationModels();
+      syncActions();
     }
   }
 
-  async function cancelDownload(id) {
+  async function downloadVoice(id) {
+    await runDownload({
+      id,
+      store: downloads,
+      command: "download_voice",
+      label: catalogName,
+      onSuccess: (outcome) =>
+        useVoice(
+          outcome.modelPath,
+          `Downloaded ${catalogName(id)}. Reads use it now.`,
+        ),
+    });
+  }
+
+  async function refreshDictation() {
+    if (!invoke) return;
+    try {
+      const view = await invoke("get_settings");
+      applyDictationState(view);
+    } catch {
+      renderDictationModels();
+    }
+  }
+
+  async function downloadModel(id) {
+    await runDownload({
+      id,
+      store: modelDownloads,
+      command: "download_dictation_model",
+      label: dictationModelName,
+      onSuccess: async (outcome) => {
+        const entry = dictationModels.find((model) => model.id === id);
+        if (entry) {
+          entry.installed = true;
+          entry.installedPath = outcome?.modelPath || entry.installedPath;
+        }
+        setStatus(
+          `Downloaded ${dictationModelName(id)}. It is ready for dictation.`,
+          "ok",
+        );
+        await refreshDictation();
+      },
+    });
+  }
+
+  async function cancelDownload(id, isModel = false) {
     if (!invoke) return;
     cancelRequested.add(id);
     try {
       await invoke("cancel_download", { id });
-      downloads.set(id, { state: "idle" });
+      if (isModel) modelDownloads.set(id, { state: "idle" });
+      else downloads.set(id, { state: "idle" });
       setStatus("Download cancelled. No files were kept.");
     } catch (err) {
       cancelRequested.delete(id);
       setStatus(errorText(err), "error");
     }
     renderCatalog();
+    renderDictationModels();
+    syncActions();
+  }
+
+  function progressListener(store, label) {
+    return (event) => {
+      const update = event?.payload;
+      if (!update?.id) return;
+      store.set(update.id, update);
+      renderVoices();
+      renderDictationModels();
+      if (update.state === "downloading" && update.total) {
+        const percent = progressPercent(update);
+        setStatus(`Downloading ${label(update.id)}… ${percent}%`);
+      } else if (update.state === "verifying") {
+        setStatus(`Checking ${label(update.id)}…`);
+      }
+    };
   }
 
   async function rescan() {
@@ -638,14 +911,15 @@
     setStatus("");
 
     try {
-      // get_settings rescans both folders and refreshes the catalog install
-      // state. Only the voice fields are applied, so unsaved edits survive.
+      // get_settings rescans both folders and refreshes catalog install state.
+      // Only the voice and model state are applied, so unsaved edits survive.
       const view = await invoke("get_settings");
       applyVoiceState(view);
+      applyDictationState(view);
       const count = installedVoices.length;
       setStatus(
         count === 0
-          ? "No voices found. Add a model and its sidecar, then Rescan."
+          ? "No voices found. Add a model and its sidecar, then Rescan voices."
           : `Found ${count} voice${count === 1 ? "" : "s"}.`,
         count === 0 ? "error" : "ok",
       );
@@ -653,14 +927,33 @@
       setStatus(errorText(err), "error");
     } finally {
       els.refreshVoicesBtn.disabled = false;
-      els.refreshVoicesBtn.textContent = "Rescan";
+      els.refreshVoicesBtn.textContent = "Rescan voices";
     }
+  }
+
+  function applyDictationState(view) {
+    if (Array.isArray(view?.dictationModels)) {
+      dictationModels = view.dictationModels;
+    }
+    if (typeof view?.dictationModelsDir === "string") {
+      dictationModelsDir = view.dictationModelsDir;
+      els.modelsPath.textContent = dictationModelsDir || "Unavailable";
+      els.modelsPath.title = dictationModelsDir || "";
+    }
+    renderDictationModels();
   }
 
   function renderView(view) {
     currentHotkey = view.hotkey;
+    currentDictationHotkey = view.dictationHotkey || "Ctrl+Alt+D";
+    currentDictationModel = view.dictationModel || "base.en";
+    dictationModels = Array.isArray(view.dictationModels)
+      ? view.dictationModels
+      : [];
+    dictationModelsDir = view.dictationModelsDir || "";
     currentVoicePath = view.voiceModelPath || "";
-    renderHotkey(view.hotkey);
+    renderHotkey(els.hotkeyDisplay, view.hotkey);
+    renderHotkey(els.dictationHotkeyDisplay, currentDictationHotkey);
     els.speed.value = String(view.speed);
     els.volume.value = String(view.volume);
     els.maxChars.value = String(view.maxChars);
@@ -677,12 +970,15 @@
     els.configPath.title = view.configPath || "";
     els.voicesPath.textContent = view.voicesDir || "Unavailable";
     els.voicesPath.title = view.voicesDir || "";
+    els.modelsPath.textContent = dictationModelsDir || "Unavailable";
+    els.modelsPath.title = dictationModelsDir || "";
     catalog = Array.isArray(view.catalog) ? view.catalog : [];
     installedVoices = Array.isArray(view.voices) ? view.voices : [];
     els.voicesDir.textContent = view.voicesDir || "the voices folder";
     maxCharsTouched = false;
     validateMaxChars();
     renderVoices();
+    renderDictationModels();
     setDirty(false);
   }
 
@@ -714,28 +1010,32 @@
 
       if (!didInitialView) {
         didInitialView = true;
-        showPage(hasUsableVoice(view) ? "hotkey" : "voices");
+        showPage(hasUsableVoice(view) ? "general" : "reading");
       }
     } catch (err) {
       setStatus(errorText(err), "error");
     }
   }
 
-  function startRecording() {
+  function startRecording(target = "read") {
+    const recorder = RECORDERS[target] || RECORDERS.read;
     recording = true;
-    els.recordBtn.textContent = "Listening…";
-    els.recordBtn.classList.add("recording");
-    els.hotkeyDisplay.classList.add("recording");
-    els.hotkeyHint.textContent = "Press the new combination now. Esc cancels.";
+    activeRecorder = recorder;
+    recorder.button.textContent = "Listening…";
+    recorder.button.classList.add("recording");
+    recorder.display.classList.add("recording");
+    recorder.hint.textContent = "Press the new combination now. Esc cancels.";
     setStatus("");
   }
 
   function stopRecording(message) {
+    const recorder = activeRecorder || RECORDERS.read;
     recording = false;
-    els.recordBtn.textContent = "Record";
-    els.recordBtn.classList.remove("recording");
-    els.hotkeyDisplay.classList.remove("recording");
-    els.hotkeyHint.textContent = DEFAULT_HINT;
+    activeRecorder = null;
+    recorder.button.textContent = "Record";
+    recorder.button.classList.remove("recording");
+    recorder.display.classList.remove("recording");
+    recorder.hint.textContent = recorder.defaultHint;
     if (message) setStatus(message, "error");
   }
 
@@ -818,15 +1118,19 @@
     button.addEventListener("click", () => openLink(ABOUT_LINKS[button.dataset.link]));
   }
 
-  els.recordBtn.addEventListener("click", () => {
-    if (recording) stopRecording();
-    else startRecording();
-  });
+  for (const [target, recorder] of Object.entries(RECORDERS)) {
+    recorder.button.addEventListener("click", () => {
+      if (recording) stopRecording();
+      else startRecording(target);
+    });
+  }
 
   window.addEventListener(
     "keydown",
     (event) => {
       if (!recording || event.repeat) return;
+      const recorder = activeRecorder || RECORDERS.read;
+      const hint = recorder.hint;
 
       if (event.key === "Escape") {
         event.preventDefault();
@@ -848,7 +1152,7 @@
 
       if (modifiers.length === 0) {
         event.preventDefault();
-        els.hotkeyHint.textContent = "Add Ctrl, Alt, Shift or Super, then the key.";
+        hint.textContent = "Add Ctrl, Alt, Shift or Super, then the key.";
         return;
       }
 
@@ -862,11 +1166,18 @@
       event.preventDefault();
       event.stopImmediatePropagation();
 
-      currentHotkey = [...modifiers, key].join("+");
-      renderHotkey(currentHotkey);
+      const candidate = [...modifiers, key].join("+");
+      if (hotkeysConflict(candidate, recorder.otherHotkey())) {
+        hint.textContent =
+          "Read and dictation hotkeys must be different. Press another combination.";
+        return;
+      }
+
+      recorder.setHotkey(candidate);
+      renderHotkey(recorder.display, candidate);
       stopRecording();
       setDirty(true);
-      setStatus("Hotkey captured. Save changes to apply it.", "ok");
+      setStatus(recorder.capturedMessage, "ok");
     },
     true,
   );
@@ -929,7 +1240,7 @@
     }
 
     if (!currentVoicePath) {
-      showPage("voices");
+      showPage("reading");
       setStatus("Choose a voice before saving.", "error");
       return;
     }
@@ -948,10 +1259,12 @@
           beep: els.beep.checked,
           theme: currentTheme,
           voiceModelPath: currentVoicePath,
+          dictationHotkey: currentDictationHotkey,
+          dictationModel: currentDictationModel,
         },
       });
       renderView(view);
-      setStatus("Saved. Changes apply to the next read.", "ok");
+      setStatus("Saved. Changes apply right away.", "ok");
     } catch (err) {
       setStatus(errorText(err), "error");
     } finally {
@@ -990,21 +1303,15 @@
       load();
     }).catch(() => {});
 
-    listen("voice-download-progress", (event) => {
-      const update = event?.payload;
-      if (!update?.id) return;
-      downloads.set(update.id, update);
-      renderCatalog();
-      if (update.state === "downloading" && update.total) {
-        const percent = Math.min(
-          100,
-          Math.round((update.downloaded / update.total) * 100),
-        );
-        setStatus(`Downloading ${catalogName(update.id)}… ${percent}%`);
-      } else if (update.state === "verifying") {
-        setStatus(`Checking ${catalogName(update.id)}…`);
-      }
-    }).catch(() => {});
+    listen(
+      "voice-download-progress",
+      progressListener(downloads, catalogName),
+    ).catch(() => {});
+
+    listen(
+      "dictation-model-progress",
+      progressListener(modelDownloads, dictationModelName),
+    ).catch(() => {});
   }
 
   load();

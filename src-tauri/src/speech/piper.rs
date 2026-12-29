@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 
 const WORKER_SCRIPT: &str = include_str!("piper_worker.py");
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
+/// Frame length that marks a failed synthesis request in the worker protocol.
+const ERROR_FRAME: u32 = u32::MAX;
+/// Upper bound for an error frame message, so a bad frame cannot allocate much.
+const MAX_ERROR_MESSAGE_BYTES: usize = 4096;
 
 #[derive(Serialize)]
 struct WorkerRequest<'a> {
@@ -17,13 +21,63 @@ struct WorkerRequest<'a> {
     volume: f32,
 }
 
-/// Strip Windows extended-length `\\?\` prefix so Python and ONNX Runtime receive standard paths.
-pub fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(stripped) = text.strip_prefix(r"\\?\") {
-        PathBuf::from(stripped)
+#[derive(Debug)]
+enum FrameError {
+    Dead(String),
+    Synthesis(String),
+}
+
+/// Read one worker response: PCM frames until the zero-length end frame, or
+/// an error frame carrying a safe (text-free) failure reason.
+fn read_response_frames(reader: &mut impl Read) -> Result<Vec<f32>, FrameError> {
+    let mut samples = Vec::new();
+    loop {
+        let mut len_buf = [0u8; 4];
+        reader
+            .read_exact(&mut len_buf)
+            .map_err(|err| FrameError::Dead(format!("Piper stdout read failed: {err}")))?;
+        let frame_len = u32::from_le_bytes(len_buf);
+
+        if frame_len == 0 {
+            break;
+        }
+
+        if frame_len == ERROR_FRAME {
+            let message = read_error_message(reader)?;
+            return Err(FrameError::Synthesis(message));
+        }
+
+        let mut pcm_bytes = vec![0u8; frame_len as usize];
+        reader
+            .read_exact(&mut pcm_bytes)
+            .map_err(|err| FrameError::Dead(format!("Piper chunk read failed: {err}")))?;
+        for pair in pcm_bytes.as_chunks::<2>().0 {
+            let sample_i16 = i16::from_le_bytes(*pair);
+            samples.push(f32::from(sample_i16) / 32768.0);
+        }
+    }
+
+    if samples.is_empty() {
+        return Err(FrameError::Synthesis("Piper returned no audio".to_string()));
+    }
+    Ok(samples)
+}
+
+fn read_error_message(reader: &mut impl Read) -> Result<String, FrameError> {
+    let mut len_buf = [0u8; 4];
+    reader
+        .read_exact(&mut len_buf)
+        .map_err(|err| FrameError::Dead(format!("Piper error frame read failed: {err}")))?;
+    let message_len = (u32::from_le_bytes(len_buf) as usize).min(MAX_ERROR_MESSAGE_BYTES);
+    let mut message = vec![0u8; message_len];
+    reader
+        .read_exact(&mut message)
+        .map_err(|err| FrameError::Dead(format!("Piper error message read failed: {err}")))?;
+    let message = String::from_utf8_lossy(&message).trim().to_string();
+    if message.is_empty() {
+        Ok("Piper synthesis failed".to_string())
     } else {
-        path
+        Ok(format!("Piper synthesis failed ({message})"))
     }
 }
 
@@ -54,18 +108,15 @@ impl PiperEngine {
     /// Resolve the Python executable path (prefers `SPEAKIT_PYTHON`, bundled venv, or `python`).
     pub fn resolve_python_exe(resource_dir: Option<&Path>, app_dir: Option<&Path>) -> PathBuf {
         if let Some(env_py) = std::env::var_os("SPEAKIT_PYTHON") {
-            let candidate = PathBuf::from(env_py);
+            let candidate = platform::strip_windows_verbatim(PathBuf::from(env_py));
             if candidate.is_file() {
                 return candidate;
             }
         }
 
         for base in [resource_dir, app_dir].into_iter().flatten() {
-            for rel in ["python-venv/Scripts/python.exe", "venv/Scripts/python.exe"] {
-                let candidate = strip_windows_verbatim(base.join(rel));
-                if candidate.is_file() {
-                    return candidate;
-                }
+            if let Some(candidate) = platform::find_bundled_python(base) {
+                return candidate;
             }
         }
 
@@ -75,16 +126,16 @@ impl PiperEngine {
     fn resolve_piper_site(resource_dir: Option<&Path>, app_dir: Option<&Path>) -> Option<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(res) = resource_dir {
-            candidates.push(strip_windows_verbatim(res.join("piper-site")));
+            candidates.push(platform::strip_windows_verbatim(res.join("piper-site")));
         }
         if let Ok(exe_path) = std::env::current_exe() {
             if let Some(exe_dir) = exe_path.parent() {
-                candidates.push(strip_windows_verbatim(exe_dir.join("piper-site")));
+                candidates.push(platform::strip_windows_verbatim(exe_dir.join("piper-site")));
             }
         }
         candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("piper-site"));
         if let Some(app) = app_dir {
-            candidates.push(strip_windows_verbatim(app.join("piper-site")));
+            candidates.push(platform::strip_windows_verbatim(app.join("piper-site")));
         }
 
         candidates.into_iter().find(|p| p.is_dir())
@@ -99,7 +150,7 @@ impl PiperEngine {
         let mut engine = Self {
             python_exe,
             python_path,
-            model_path: strip_windows_verbatim(model_path),
+            model_path: platform::strip_windows_verbatim(model_path),
             child: None,
             stdin: None,
             stdout: None,
@@ -159,9 +210,9 @@ impl PiperEngine {
         if let Err(err) = reader.read_exact(&mut header) {
             let _ = child.kill();
             let _ = child.wait();
-            let stderr_msg = stderr.map(read_stderr_to_string).unwrap_or_default();
+            let stderr_bytes = stderr.map(read_stderr_len).unwrap_or(0);
             return Err(EngineError::Dead(format!(
-                "Piper worker exited during startup ({err}): {stderr_msg}"
+                "Piper worker exited during startup ({err}); stderr_bytes={stderr_bytes}"
             )));
         }
 
@@ -242,62 +293,31 @@ impl SpeechEngine for PiperEngine {
             }
         }
 
-        let mut samples = Vec::new();
-        let mut first_audio_ms: Option<u64> = None;
+        let read_result = {
+            let reader = self
+                .stdout
+                .as_mut()
+                .ok_or_else(|| EngineError::Dead("Piper stdout closed".to_string()))?;
+            read_response_frames(reader)
+        };
 
-        loop {
-            let mut len_buf = [0u8; 4];
-            let read_res = {
-                let reader = self
-                    .stdout
-                    .as_mut()
-                    .ok_or_else(|| EngineError::Dead("Piper stdout closed".to_string()))?;
-                reader.read_exact(&mut len_buf)
-            };
-
-            if let Err(err) = read_res {
+        let samples = match read_result {
+            Ok(samples) => samples,
+            Err(FrameError::Dead(msg)) => {
                 self.shutdown();
-                return Err(EngineError::Dead(format!(
-                    "Piper stdout read failed: {err}"
-                )));
+                return Err(EngineError::Dead(msg));
             }
-
-            let chunk_bytes_len = u32::from_le_bytes(len_buf) as usize;
-            if chunk_bytes_len == 0 {
-                break;
-            }
-
-            let mut pcm_bytes = vec![0u8; chunk_bytes_len];
-            let chunk_res = {
-                let reader = self
-                    .stdout
-                    .as_mut()
-                    .ok_or_else(|| EngineError::Dead("Piper stdout closed".to_string()))?;
-                reader.read_exact(&mut pcm_bytes)
-            };
-
-            if let Err(err) = chunk_res {
-                self.shutdown();
-                return Err(EngineError::Dead(format!("Piper chunk read failed: {err}")));
-            }
-
-            if first_audio_ms.is_none() {
-                first_audio_ms = Some(req_start.elapsed().as_millis() as u64);
-            }
-
-            for pair in pcm_bytes.as_chunks::<2>().0 {
-                let sample_i16 = i16::from_le_bytes(*pair);
-                samples.push(f32::from(sample_i16) / 32768.0);
-            }
-        }
+            Err(FrameError::Synthesis(msg)) => return Err(EngineError::Synthesis(msg)),
+        };
+        let first_audio_ms = req_start.elapsed().as_millis() as u64;
 
         let total_ms = req_start.elapsed().as_millis() as u64;
         tracing::info!(
             text_len = text.chars().count(),
-            first_audio_ms = first_audio_ms.unwrap_or(total_ms),
+            first_audio_ms = first_audio_ms.min(total_ms),
             total_ms,
             sample_count = samples.len(),
-            "Synthesized utterance"
+            "Synthesized sentence"
         );
 
         Ok(AudioSegment {
@@ -381,13 +401,16 @@ fn sanitize_text(text: &str) -> Cow<'_, str> {
     }
 }
 
-fn read_stderr_to_string(mut stderr: ChildStderr) -> String {
+fn read_stderr_len(mut stderr: ChildStderr) -> usize {
     let mut buf = Vec::new();
     let _ = stderr.read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).trim().to_string()
+    buf.len()
 }
 
-/// Keep draining stderr so tracebacks are visible and the pipe never fills up.
+/// Keep draining stderr so the pipe never fills up.
+///
+/// Only the line length is logged: Piper or Python diagnostics can include
+/// the input text, and the selected text must never be logged.
 fn spawn_stderr_logger(stderr: ChildStderr) {
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
@@ -397,12 +420,12 @@ fn spawn_stderr_logger(stderr: ChildStderr) {
             match reader.read_until(b'\n', &mut buf) {
                 Ok(0) => break,
                 Ok(_) => {
-                    let line = String::from_utf8_lossy(&buf);
-                    let line = line.trim_end();
-                    if !line.is_empty() {
+                    let line_bytes = buf.len();
+                    if line_bytes > 0 {
                         tracing::warn!(
                             target: "speakit::speech::piper",
-                            "Piper worker stderr: {line}"
+                            line_bytes,
+                            "Piper worker wrote to stderr"
                         );
                     }
                 }
@@ -417,12 +440,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strip_windows_verbatim_removes_unc_prefix() {
-        let p = PathBuf::from(r"\\?\C:\Program Files\SpeakIt\voices");
-        assert_eq!(
-            strip_windows_verbatim(p),
-            PathBuf::from(r"C:\Program Files\SpeakIt\voices")
-        );
+    fn reads_audio_frames_until_end_frame() {
+        let mut wire = Vec::new();
+        for sample in [1000i16, -1000i16] {
+            let pcm = sample.to_le_bytes();
+            wire.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+            wire.extend_from_slice(&pcm);
+        }
+        wire.extend_from_slice(&0u32.to_le_bytes());
+
+        let samples = read_response_frames(&mut wire.as_slice()).expect("frames");
+        assert_eq!(samples.len(), 2);
+        assert!((samples[0] - 1000.0 / 32768.0).abs() < 1e-6);
+        assert!((samples[1] + 1000.0 / 32768.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn error_frame_reports_synthesis_failure() {
+        let message = b"ValueError";
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&ERROR_FRAME.to_le_bytes());
+        wire.extend_from_slice(&(message.len() as u32).to_le_bytes());
+        wire.extend_from_slice(message);
+
+        let err = read_response_frames(&mut wire.as_slice()).expect_err("error");
+        match err {
+            FrameError::Synthesis(msg) => assert!(msg.contains("ValueError")),
+            FrameError::Dead(msg) => panic!("expected synthesis failure, got dead: {msg}"),
+        }
+    }
+
+    #[test]
+    fn empty_response_is_a_synthesis_failure() {
+        let wire = 0u32.to_le_bytes();
+        let err = read_response_frames(&mut wire.as_slice()).expect_err("error");
+        assert!(matches!(err, FrameError::Synthesis(_)));
     }
 
     #[test]
@@ -460,9 +512,7 @@ mod tests {
         };
         for idx in 1..=5 {
             let text = format!("Sentence number {idx} from SpeakIt.");
-            let seg = engine
-                .synthesize(&text, opts)
-                .expect("synthesize utterance");
+            let seg = engine.synthesize(&text, opts).expect("synthesize sentence");
             assert!(seg.sample_rate > 0);
             assert!(!seg.samples.is_empty());
         }

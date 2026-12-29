@@ -17,7 +17,7 @@ enum PlayerCmd {
     Shutdown,
 }
 
-/// Thread-safe streaming audio playback controller backed by `rodio`.
+/// Thread-safe streaming audio output controller backed by `rodio`.
 pub struct AudioPlayer {
     tx: Sender<PlayerCmd>,
     generation: Arc<AtomicU64>,
@@ -117,7 +117,7 @@ impl AudioPlayer {
         }
     }
 
-    /// Start a new playback generation, cancelling any older queued segments.
+    /// Start a new generation, cancelling any older queued segments.
     pub fn begin_session(&self) -> u64 {
         self.generation.fetch_add(1, Ordering::AcqRel) + 1
     }
@@ -127,7 +127,7 @@ impl AudioPlayer {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// Append a synthesized segment to the active player queue for `gen_id` without blocking playback.
+    /// Append a synthesized segment to the active player queue for `gen_id` without blocking audio output.
     pub fn enqueue(&self, gen_id: u64, segment: AudioSegment) -> Result<(), String> {
         if self.generation.load(Ordering::Acquire) != gen_id {
             return Ok(());
@@ -171,7 +171,7 @@ impl AudioPlayer {
         }
     }
 
-    /// Immediately stop playback and invalidate any in-flight generation. Returns stop duration in ms.
+    /// Immediately stop audio output and invalidate any in-flight generation. Returns stop duration in ms.
     pub fn stop(&self) -> u64 {
         let start = Instant::now();
         self.generation.fetch_add(1, Ordering::AcqRel);
@@ -181,11 +181,11 @@ impl AudioPlayer {
             }
         }
         let stop_ms = start.elapsed().as_millis() as u64;
-        tracing::debug!(stop_ms, "Audio playback stopped");
+        tracing::debug!(stop_ms, "Audio output stopped");
         stop_ms
     }
 
-    /// Stop playback and join the audio worker thread.
+    /// Stop audio output and join the audio worker thread.
     pub fn shutdown(&mut self) {
         self.stop();
         let _ = self.tx.send(PlayerCmd::Shutdown);

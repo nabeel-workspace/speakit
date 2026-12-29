@@ -1,14 +1,29 @@
 import json
 import struct
 import sys
-import traceback
 
 from piper import PiperVoice, SynthesisConfig
 
+END_FRAME = 0
+ERROR_FRAME = 0xFFFFFFFF
+
+
+def flush_stdout() -> None:
+    sys.stdout.buffer.flush()
+
 
 def write_end_frame() -> None:
-    sys.stdout.buffer.write(struct.pack("<I", 0))
-    sys.stdout.buffer.flush()
+    sys.stdout.buffer.write(struct.pack("<I", END_FRAME))
+    flush_stdout()
+
+
+def write_error_frame(exc: Exception) -> None:
+    # Send the exception type only: a message may echo the selected text.
+    message = type(exc).__name__.encode("ascii", "replace")
+    sys.stdout.buffer.write(struct.pack("<I", ERROR_FRAME))
+    sys.stdout.buffer.write(struct.pack("<I", len(message)))
+    sys.stdout.buffer.write(message)
+    flush_stdout()
 
 
 def main() -> int:
@@ -21,7 +36,7 @@ def main() -> int:
 
     # Send sample rate and mono channel count once after the model is warm.
     sys.stdout.buffer.write(struct.pack("<II", int(voice.config.sample_rate), 1))
-    sys.stdout.buffer.flush()
+    flush_stdout()
 
     while True:
         # Read raw UTF-8 bytes: Windows piped stdin otherwise decodes with the
@@ -49,15 +64,14 @@ def main() -> int:
                 if pcm:
                     sys.stdout.buffer.write(pcm)
 
-            # Zero-length frame marks the end of the synthesized utterance.
+            # Zero-length frame marks the end of the synthesized sentence.
             write_end_frame()
-        except Exception:
-            # Never let one bad sentence kill the whole engine. Report the
-            # failure on stderr (the app logs it) and close this utterance so
-            # the reader in the app does not hang.
-            traceback.print_exc()
+        except Exception as exc:
+            # Never let one bad sentence kill the whole engine. Send an error
+            # frame so the app reports failure instead of treating an empty
+            # sentence as a successful read.
             try:
-                write_end_frame()
+                write_error_frame(exc)
             except Exception:
                 break
 

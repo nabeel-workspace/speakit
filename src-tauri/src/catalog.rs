@@ -6,10 +6,13 @@
 //! belongs to its model. Invalid entries are skipped and reported, so one bad
 //! edit never hides the rest of the list. Nothing here touches the network.
 
+use crate::catalog_common::{self, CatalogEntrySpec};
 use crate::voices;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub use crate::catalog_common::file_name_from_url;
 
 /// File name of the shipped catalog inside the app resources.
 pub const CATALOG_FILE_NAME: &str = "voices-catalog.json";
@@ -126,56 +129,8 @@ impl VoiceCatalog {
     /// Returns the valid entries plus one message per skipped entry. A broken
     /// JSON document or a missing `voices` array is a hard error.
     pub fn parse(raw: &str) -> Result<(Self, Vec<String>), String> {
-        let document: serde_json::Value =
-            serde_json::from_str(raw).map_err(|err| format!("Invalid JSON: {err}"))?;
-        let voices = document
-            .get("voices")
-            .and_then(|value| value.as_array())
-            .ok_or_else(|| "Missing \"voices\" array".to_string())?;
-
-        let mut entries: Vec<CatalogEntry> = Vec::new();
-        let mut warnings: Vec<String> = Vec::new();
-        let mut seen_ids: Vec<String> = Vec::new();
-        let mut seen_file_names: Vec<String> = Vec::new();
-
-        for (index, value) in voices.iter().enumerate() {
-            let entry: CatalogEntry = match serde_json::from_value(value.clone()) {
-                Ok(entry) => entry,
-                Err(err) => {
-                    warnings.push(format!("entry {index} is not a valid voice: {err}"));
-                    continue;
-                }
-            };
-
-            if let Err(reason) = validate_entry(&entry) {
-                warnings.push(format!("{}: {reason}", label(&entry, index)));
-                continue;
-            }
-
-            let id_key = entry.id.to_ascii_lowercase();
-            if seen_ids.contains(&id_key) {
-                warnings.push(format!("{}: duplicate id", label(&entry, index)));
-                continue;
-            }
-
-            let Some(file_name) = entry.model_file_name() else {
-                warnings.push(format!("{}: no model file name", label(&entry, index)));
-                continue;
-            };
-            let file_key = file_name.to_ascii_lowercase();
-            if seen_file_names.contains(&file_key) {
-                warnings.push(format!(
-                    "{}: duplicate model file name {file_name}",
-                    label(&entry, index)
-                ));
-                continue;
-            }
-
-            seen_ids.push(id_key);
-            seen_file_names.push(file_key);
-            entries.push(entry);
-        }
-
+        let (entries, warnings) =
+            catalog_common::parse_catalog::<CatalogEntry>(raw, "voices", "voice")?;
         Ok((Self { entries }, warnings))
     }
 
@@ -187,17 +142,23 @@ impl VoiceCatalog {
     }
 }
 
-fn label(entry: &CatalogEntry, index: usize) -> String {
-    if entry.id.trim().is_empty() {
-        format!("entry {index}")
-    } else {
-        entry.id.clone()
+impl CatalogEntrySpec for CatalogEntry {
+    fn validate_entry(&self) -> Result<(), String> {
+        validate_entry(self)
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn file_name(&self) -> Option<String> {
+        self.model_file_name()
     }
 }
 
 /// Check one entry. The rules mirror ADR 0004.
 pub fn validate_entry(entry: &CatalogEntry) -> Result<(), String> {
-    if !is_identifier(&entry.id) {
+    if !catalog_common::is_identifier(&entry.id) {
         return Err("id must use letters, digits, dashes and underscores".to_string());
     }
     if entry.name.trim().is_empty() || entry.name.chars().count() > 60 {
@@ -216,17 +177,17 @@ pub fn validate_entry(entry: &CatalogEntry) -> Result<(), String> {
         return Err("size_bytes must be greater than zero".to_string());
     }
 
-    check_url("model_url", &entry.model_url)?;
-    check_url("sidecar_url", &entry.sidecar_url)?;
-    check_url("homepage", &entry.homepage)?;
+    catalog_common::check_url("model_url", &entry.model_url)?;
+    catalog_common::check_url("sidecar_url", &entry.sidecar_url)?;
+    catalog_common::check_url("homepage", &entry.homepage)?;
     if let Some(url) = entry.sample_url.as_deref() {
-        check_url("sample_url", url)?;
+        catalog_common::check_url("sample_url", url)?;
         if !url.ends_with(".mp3") {
             return Err("sample_url must point to an .mp3 file".to_string());
         }
     }
     if let Some(url) = entry.license_url.as_deref() {
-        check_url("license_url", url)?;
+        catalog_common::check_url("license_url", url)?;
     }
     if let Some(license) = entry.license.as_deref() {
         if license.trim().is_empty() || license.chars().count() > 120 {
@@ -234,10 +195,10 @@ pub fn validate_entry(entry: &CatalogEntry) -> Result<(), String> {
         }
     }
 
-    if !is_sha256(&entry.model_sha256) {
+    if !catalog_common::is_sha256(&entry.model_sha256) {
         return Err("model_sha256 must be 64 hex characters".to_string());
     }
-    if !is_sha256(&entry.sidecar_sha256) {
+    if !catalog_common::is_sha256(&entry.sidecar_sha256) {
         return Err("sidecar_sha256 must be 64 hex characters".to_string());
     }
 
@@ -260,60 +221,8 @@ pub fn validate_entry(entry: &CatalogEntry) -> Result<(), String> {
     Ok(())
 }
 
-/// Last path segment of an `https` URL, when it is a safe file name.
-///
-/// A query string, a fragment, an encoded character, a path separator or a
-/// leading dot is rejected, so a URL can never escape the voices folder.
-pub fn file_name_from_url(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    let path = match rest.find(['?', '#']) {
-        Some(cut) => &rest[..cut],
-        None => rest,
-    };
-    let segment = path.rsplit('/').next()?;
-    if !is_safe_file_name(segment) {
-        return None;
-    }
-    Some(segment.to_string())
-}
-
-fn is_safe_file_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-}
-
-fn check_url(field: &str, url: &str) -> Result<(), String> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| format!("{field} must start with https://"))?;
-    let host = rest.split('/').next().unwrap_or_default();
-    if host.is_empty() || !host.contains('.') {
-        return Err(format!("{field} has no host"));
-    }
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(format!("{field} must not contain spaces"));
-    }
-    Ok(())
-}
-
-fn is_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
 fn is_quality(value: &str) -> bool {
     ["x_low", "low", "medium", "high"].contains(&value)
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 #[cfg(test)]

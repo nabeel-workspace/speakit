@@ -1,9 +1,9 @@
 [package]
 name = "speakit"
-version = "0.10.0"
+version = "0.12.1"
 edition = "2021"
 rust-version = "1.92"
-description = "Offline tray-only Windows text-to-speech app powered by Piper."
+description = "Offline tray-only Windows text-to-speech and dictation app powered by Piper and Whisper."
 license = "MIT"
 repository = "https://github.com/nabeel-workspace/speakit"
 homepage = "https://github.com/nabeel-workspace/speakit"
@@ -30,3 +30,4 @@ tauri-plugin-single-instance = "2.5.5"
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }
+whisper-rs = "0.16.0"

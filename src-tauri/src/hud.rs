@@ -15,6 +15,7 @@ const HUD_TOP_GAP_LOGICAL: f64 = 12.0;
 const FINISH_LINGER: Duration = Duration::from_millis(600);
 const FADE_OUT: Duration = Duration::from_millis(200);
 const BRIEF_STOP: Duration = Duration::from_millis(800);
+const INSERTED_CONFIRM: Duration = Duration::from_millis(1000);
 const ERROR_MESSAGE: Duration = Duration::from_millis(1800);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +89,41 @@ impl Hud {
         place_and_show(&mut state, self.window.as_ref(), false);
         self.emit("hud:speaking", ());
         token
+    }
+
+    /// Show the dictation listening waveform. A press always refreshes the
+    /// monitor so a read pill on another screen never wins.
+    pub fn show_listening(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        bump_epoch(&mut state);
+        place_and_show(&mut state, self.window.as_ref(), true);
+        self.emit_show("listening", None, None);
+    }
+
+    /// Show the "Transcribing…" label while the worker runs.
+    pub fn show_transcribing(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        bump_epoch(&mut state);
+        place_and_show(&mut state, self.window.as_ref(), false);
+        self.emit_show("transcribing", None, None);
+    }
+
+    /// Show a brief "Inserted" confirmation that fades by itself.
+    pub fn show_inserted(&self) {
+        let token = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            let token = bump_epoch(&mut state);
+            place_and_show(&mut state, self.window.as_ref(), false);
+            self.emit_show("inserted", None, Some(INSERTED_CONFIRM.as_millis() as u64));
+            token
+        };
+        self.spawn_hide(INSERTED_CONFIRM, token);
     }
 
     /// Show the brief stopped pulse used for presses that do not begin a read.
