@@ -340,3 +340,12 @@ Note: `high` models exceed the `1500 ms` `first_audio_ms` target on CPU (`1778â€
 - **Navigation targets:** the first view is General when a usable voice is installed and Reading otherwise (the voice panel is first, so the download action is visible). A missing voice on Save or an invalid max-chars value also routes to Reading. The max-chars invalid dot still targets the Reading nav item.
 - **No backend or id changes.** Every existing control id, Tauri command, config field and save/validation rule is unchanged. Only `dist/index.html`, `dist/settings.js` and `dist/settings.css` change for the layout.
 - **Installer size (measured 2026-12-29):** 0.12.0 is **36,083,399 B** (34.41 MiB), under the 40 MiB gate. SHA-256 `8D2F0EF4C34658F1D1284EF909F9504630FA939A9F1F56FCCCBF5F38FFEF86D0`.
+
+### Settings layout polish (issue #37, 2026-12-30)
+
+- **Both hotkeys in General and Dictation.** The Read hotkey and Hold-to-talk hotkey panels are one shared DOM group (`#hotkey-panels`) with unique control ids and one set of JS listeners. `showPage` moves the group into `#general-hotkey-slot` or `#dictation-hotkey-slot` (both `display: contents`), so both pages show both hotkeys without duplicating ids or controls.
+- **Matching guides.** "How reading works" moves from General to the bottom of Reading, mirroring "How dictation works" at the bottom of Dictation. General is now just the shortcut panels.
+- **Footer status shares the button row.** `#status` sits inside `.footer-row` alongside the dirty indicator and Save/Cancel buttons, with `flex: 1`, so errors and saved messages align with the buttons instead of appearing above them.
+- **Sidebar note wraps naturally.** The forced `<br />` in `.sidebar-note` is removed; the note is a single sentence that wraps by available width.
+- **What's New adds 0.12.1.** The static release list gains a latest 0.12.1 card; 0.12.0, 0.11.2 and 0.11.0 stay below it. No backend, command or config changes.
+- **Installer size (measured 2026-12-30):** 0.12.1 is **36,087,577 B** (34.42 MiB), under the 40 MiB gate. SHA-256 `6D8E8F66C0F1F63D4D71CA1527B4AA9E2E706CC432D5310BEAC79ED41CB8D98D`.

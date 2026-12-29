@@ -13,6 +13,9 @@
     dictationHotkeyDisplay: $("dictation-hotkey-display"),
     dictationHotkeyHint: $("dictation-hotkey-hint"),
     dictationRecordBtn: $("dictation-record-btn"),
+    hotkeyPanels: $("hotkey-panels"),
+    generalHotkeySlot: $("general-hotkey-slot"),
+    dictationHotkeySlot: $("dictation-hotkey-slot"),
     dictationModelList: $("dictation-model-list"),
     dictationSummary: $("dictation-summary"),
     modelsPath: $("models-path"),
@@ -230,6 +233,16 @@
 
   function showPage(page) {
     if (!els.pages.some((view) => view.id === `view-${page}`)) return;
+
+    const hotkeySlot =
+      page === "dictation"
+        ? els.dictationHotkeySlot
+        : page === "general"
+          ? els.generalHotkeySlot
+          : null;
+    if (hotkeySlot && els.hotkeyPanels.parentElement !== hotkeySlot) {
+      hotkeySlot.append(els.hotkeyPanels);
+    }
 
     for (const view of els.pages) {
       view.hidden = view.id !== `view-${page}`;

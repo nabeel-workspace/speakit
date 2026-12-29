@@ -92,7 +92,7 @@
             <span>About</span>
           </button>
 
-          <p class="sidebar-note">Reads and dictation stay offline.<br />No telemetry, ever.</p>
+          <p class="sidebar-note">Reads and dictation stay offline. No telemetry, ever.</p>
         </nav>
 
         <form id="settings-form" novalidate>
@@ -101,36 +101,50 @@
               <div class="view-head">
                 <div>
                   <h2 id="general-heading">General</h2>
-                  <p>The main shortcut and how reading works.</p>
+                  <p>Keyboard shortcuts for reading and dictation.</p>
                 </div>
                 <span class="tag">Global</span>
               </div>
 
-              <section class="panel" aria-labelledby="hotkey-heading">
-                <h3 class="panel-title" id="hotkey-heading">Read hotkey</h3>
-                <div class="hotkey-row">
-                  <output
-                    id="hotkey-display"
-                    class="hotkey"
-                    aria-labelledby="hotkey-heading"
-                    aria-describedby="hotkey-hint"
-                  ></output>
-                  <button type="button" id="record-btn" class="btn">Record</button>
-                </div>
-                <p id="hotkey-hint" class="hint">
-                  Select text, press this to hear it. Click Record, then press a combination
-                  with at least one modifier. Esc cancels.
-                </p>
-              </section>
+              <div id="general-hotkey-slot" class="hotkey-slot">
+                <div id="hotkey-panels" class="hotkey-panels">
+                  <section class="panel" aria-labelledby="hotkey-heading">
+                    <h3 class="panel-title" id="hotkey-heading">Read hotkey</h3>
+                    <div class="hotkey-row">
+                      <output
+                        id="hotkey-display"
+                        class="hotkey"
+                        aria-labelledby="hotkey-heading"
+                        aria-describedby="hotkey-hint"
+                      ></output>
+                      <button type="button" id="record-btn" class="btn">Record</button>
+                    </div>
+                    <p id="hotkey-hint" class="hint">
+                      Select text, press this to hear it. Click Record, then press a combination
+                      with at least one modifier. Esc cancels.
+                    </p>
+                  </section>
 
-              <section class="panel">
-                <h3 class="panel-title">How a read works</h3>
-                <ol class="steps">
-                  <li>Select text in any app.</li>
-                  <li>Press your hotkey.</li>
-                  <li>Press it again to stop, or select other text and press it to switch.</li>
-                </ol>
-              </section>
+                  <section class="panel" aria-labelledby="dictation-hotkey-heading">
+                    <h3 class="panel-title" id="dictation-hotkey-heading">
+                      Hold-to-talk hotkey
+                    </h3>
+                    <div class="hotkey-row">
+                      <output
+                        id="dictation-hotkey-display"
+                        class="hotkey"
+                        aria-labelledby="dictation-hotkey-heading"
+                        aria-describedby="dictation-hotkey-hint"
+                      ></output>
+                      <button type="button" id="dictation-record-btn" class="btn">Record</button>
+                    </div>
+                    <p id="dictation-hotkey-hint" class="hint">
+                      Click Record, then press a combination with at least one modifier. Esc
+                      cancels. Hold it while you speak.
+                    </p>
+                  </section>
+                </div>
+              </div>
             </section>
 
             <section class="view" id="view-reading" aria-labelledby="reading-heading" hidden>
@@ -224,33 +238,27 @@
                   <span>Beep before and after reading aloud</span>
                 </label>
               </section>
+
+              <section class="panel">
+                <h3 class="panel-title">How reading works</h3>
+                <ol class="steps">
+                  <li>Select text in any app.</li>
+                  <li>Press your read hotkey.</li>
+                  <li>Press it again to stop, or select other text and press it to switch.</li>
+                </ol>
+              </section>
             </section>
 
             <section class="view" id="view-dictation" aria-labelledby="dictation-heading" hidden>
               <div class="view-head">
                 <div>
                   <h2 id="dictation-heading">Dictation</h2>
-                  <p>Hold a key, speak and release to write at the cursor.</p>
+                  <p>Models and how dictation works.</p>
                 </div>
                 <span id="dictation-summary" class="tag tag-muted">Download needed</span>
               </div>
 
-              <section class="panel">
-                <h3 class="panel-title">Hold-to-talk hotkey</h3>
-                <div class="hotkey-row">
-                  <output
-                    id="dictation-hotkey-display"
-                    class="hotkey"
-                    aria-labelledby="dictation-heading"
-                    aria-describedby="dictation-hotkey-hint"
-                  ></output>
-                  <button type="button" id="dictation-record-btn" class="btn">Record</button>
-                </div>
-                <p id="dictation-hotkey-hint" class="hint">
-                  Click Record, then press a combination with at least one modifier. Esc
-                  cancels. Hold it while you speak.
-                </p>
-              </section>
+              <div id="dictation-hotkey-slot" class="hotkey-slot"></div>
 
               <section class="panel">
                 <div class="panel-heading-row">
@@ -341,8 +349,20 @@
               <div class="release-list">
                 <article class="release-card release-latest">
                   <div class="release-head">
-                    <h3>SpeakIt 0.12.0</h3>
+                    <h3>SpeakIt 0.12.1</h3>
                     <span class="tag tag-success">Latest</span>
+                  </div>
+                  <p class="release-date">30 December 2026</p>
+                  <ul class="release-notes">
+                    <li>Read and Hold-to-talk hotkeys are both available in General and Dictation.</li>
+                    <li>Reading has a matching "How reading works" guide.</li>
+                    <li>Status and error messages share the footer row with the Save and Cancel buttons, and the sidebar note wraps cleanly.</li>
+                  </ul>
+                </article>
+
+                <article class="release-card">
+                  <div class="release-head">
+                    <h3>SpeakIt 0.12.0</h3>
                   </div>
                   <p class="release-date">29 December 2026</p>
                   <ul class="release-notes">
@@ -467,8 +487,8 @@
           </div>
 
           <footer class="footer">
-            <p id="status" class="status" role="status" aria-live="polite"></p>
             <div class="footer-row">
+              <p id="status" class="status" role="status" aria-live="polite"></p>
               <span id="dirty-indicator" class="dirty" hidden>Unsaved changes</span>
               <div class="footer-buttons">
                 <button type="button" id="cancel-btn" class="btn">Cancel</button>
