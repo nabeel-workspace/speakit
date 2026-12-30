@@ -27,10 +27,11 @@ Requires Windows 10 or 11, x64.
 - A small waveform pill appears at the top of the active monitor on each
   hotkey press. It follows the monitor where you are working, including
   multi-monitor setups with different scaling.
-- **Dictation** — put the cursor where the text should go, hold **Ctrl+Alt+D**,
-  speak, and release. The transcript is pasted at the cursor and the clipboard
-  is put back. Pick the model to use (Base for accuracy, Tiny for speed) and
-  download it here; nothing downloads on its own.
+- **Dictation** — put the cursor where the text should go, hold **Ctrl+Alt+D**
+  (or switch to press-to-start-and-stop in Settings), speak, and finish. The
+  transcript is pasted at the cursor and the clipboard is put back, or copied
+  to the clipboard only if you choose that. Pick the model to use (Base for
+  accuracy, Tiny for speed) and download it here; nothing downloads on its own.
 - Double-click the tray icon, use **Settings…** in the tray menu, or start
   SpeakIt again from the desktop or Start menu to open Settings.
 - Closing Settings hides it. SpeakIt keeps running in the tray.
@@ -39,27 +40,35 @@ Requires Windows 10 or 11, x64.
 
 The window has a sidebar with six views:
 
-- **General** — the **Read hotkey** and **Hold-to-talk hotkey** panels. Click
+- **General** — the **Read hotkey** and **Dictation hotkey** panels. Click
   **Record**, then press a combination with at least one modifier (`Ctrl`,
   `Alt`, `Shift`, `Super`). Esc cancels. The two hotkeys must be different.
   Both panels also appear in **Dictation**, so you can change either hotkey
-  from either view.
+  from either view. **Startup** starts SpeakIt with Windows in the tray, and
+  **Reset** restores every setting to its default after a confirmation while
+  keeping installed voices and models.
 - **Reading** — the **Voice** panel (catalog voices, voices already on this PC,
   **Rescan voices**, **Preview**, **Use**, **Download**, **Sample**, and an
   **Add a voice from a file** note), the **Sound** panel (speed `0.5` to `2.0`,
   volume `0%` to `150%`, max characters — longer selections are cut at the last
-  sentence before the limit — and the beep before and after each read), and a
-  **How reading works** guide.
-- **Dictation** — the same hotkey panels, **Models** cards for Base (English)
-  and Tiny (English) with download, cancel and retry, and a **How dictation
-  works** guide.
+  sentence before the limit — pause between sentences `0` to `500 ms`, and the
+  beep before and after each read), and a **How reading works** guide.
+- **Dictation** — the same hotkey panels, **Controls** (Hold to talk or Press to
+  start & stop, microphone picker, start/stop sound cue, space after each
+  dictation, and Paste at cursor or Copy to clipboard only), **Models** cards
+  for Base (English) and Tiny (English) with download, cancel and retry, and a
+  **How dictation works** guide.
 - **Appearance** — **System** follows the Windows app theme, or pin **Light** or
-  **Dark**. The window changes as you pick; **Save changes** keeps it.
+  **Dark**. The window changes as you pick; **Save changes** keeps it. The
+  **Floating indicator** can be turned off (errors still appear as tray
+  notifications) and placed at **Top centre**, **Near cursor** or **Bottom
+  centre**.
 - **What's New** — bundled offline highlights for the current and recent
   releases, with the latest version marked **Latest**.
 - **About** — the version, a privacy note, the settings, voices and dictation
-  models paths, and links to the source code, issue tracker, licence,
-  third-party notices and security policy.
+  models paths, links to the source code, issue tracker, licence, third-party
+  notices and security policy, and **Storage** with the downloaded file size
+  and **Remove unused voices/models…** for catalog files not in use.
 
 Edits stay unsaved until you click **Save changes** (or press `Ctrl+S`), and the
 footer shows **Unsaved changes** while you have pending edits. **Cancel** or
@@ -84,10 +93,12 @@ downloading a catalog voice installs it and switches to it.
 
 Other settings are written to `%APPDATA%\SpeakIt\config.json` when you click
 **Save changes** and apply without a restart: a new hotkey works right away,
-speed, volume, max characters and the beep apply to the next read, and a new
-dictation model is used for the next dictation. If a new hotkey is already used
-by another app, or the new voice cannot load, nothing is saved and the previous
-hotkey, dictation hotkey and voice keep working.
+speed, volume, max characters, sentence pause and the beep apply to the next
+read, the floating indicator setting and position apply on the next show, and
+the dictation mode, microphone, cue, trailing space, output and model apply to
+the next dictation. If a new hotkey is already used by another app, or the new
+voice cannot load, nothing is saved and the previous hotkey, dictation hotkey
+and voice keep working.
 
 ## Dictation
 
@@ -96,11 +107,12 @@ models are English only and download on request from the Dictation view; the
 chosen model loads on the first dictation and stays in memory, and audio is
 kept in memory only — never written to disk or sent anywhere. Hold the
 dictation hotkey (default `Ctrl+Alt+D`) while you speak, up to 120 seconds, and
-release to transcribe. The text is inserted at the cursor through the clipboard
-(the previous clipboard text is put back afterward), so non-text clipboard
-contents such as images are not preserved — the same text-only limit as reading
-selected text. A press while a dictation is still recording or transcribing is
-ignored.
+release to transcribe, or choose Press to start & stop in Settings. The text is
+inserted at the cursor through the clipboard (the previous clipboard text is
+put back afterward), or left on the clipboard when Copy to clipboard only is
+chosen, so non-text clipboard contents such as images are not preserved — the
+same text-only limit as reading selected text. A press while a dictation is
+still recording or transcribing is ignored.
 
 ## Privacy
 

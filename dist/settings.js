@@ -40,6 +40,29 @@
     aboutVersion: $("about-version"),
     configPath: $("config-path"),
     voicesPath: $("voices-path"),
+    autostart: $("autostart"),
+    resetBtn: $("reset-btn"),
+    resetConfirm: $("reset-confirm"),
+    resetCancelBtn: $("reset-cancel-btn"),
+    resetConfirmBtn: $("reset-confirm-btn"),
+    sentencePause: $("sentence-pause"),
+    sentencePauseValue: $("sentence-pause-value"),
+    dictationModeInputs: [...document.querySelectorAll('input[name="dictation-mode"]')],
+    dictationMicrophone: $("dictation-microphone"),
+    dictationSoundCue: $("dictation-sound-cue"),
+    dictationTrailingSpace: $("dictation-trailing-space"),
+    dictationOutputInputs: [...document.querySelectorAll('input[name="dictation-output"]')],
+    dictationStepStart: $("dictation-step-start"),
+    dictationStepStop: $("dictation-step-stop"),
+    hudEnabled: $("hud-enabled"),
+    hudPositionInputs: [...document.querySelectorAll('input[name="hud-position"]')],
+    downloadedSize: $("downloaded-size"),
+    unusedSize: $("unused-size"),
+    removeUnusedBtn: $("remove-unused-btn"),
+    removeUnusedConfirm: $("remove-unused-confirm"),
+    removeUnusedText: $("remove-unused-text"),
+    removeUnusedCancelBtn: $("remove-unused-cancel-btn"),
+    removeUnusedConfirmBtn: $("remove-unused-confirm-btn"),
     themeInputs: [...document.querySelectorAll('input[name="theme"]')],
     pages: [...document.querySelectorAll(".view")],
     views: document.querySelector(".views"),
@@ -58,7 +81,7 @@
   const DEFAULT_HINT =
     "Select text, press this to hear it. Click Record, then press a combination with at least one modifier. Esc cancels.";
   const DICTATION_HINT =
-    "Click Record, then press a combination with at least one modifier. Esc cancels. Hold it while you speak.";
+    "Click Record, then press a combination with at least one modifier. Esc cancels. Hold or tap it according to the dictation mode.";
   const MAX_CHARS_MESSAGE =
     "Max characters must be a whole number of 1 or more.";
   const THEME_KEY = "speakit-theme";
@@ -119,6 +142,14 @@
   let currentHotkey = "Ctrl+Alt+R";
   let currentDictationHotkey = "Ctrl+Alt+D";
   let currentDictationModel = "base.en";
+  let currentDictationMode = "hold";
+  let currentDictationOutput = "paste";
+  let currentHudPosition = "top";
+  let currentMicrophone = "";
+  let microphones = [];
+  let storage = { downloadedBytes: 0, unusedBytes: 0, unusedFiles: 0 };
+  let resetBusy = false;
+  let removeBusy = false;
   let dictationModels = [];
   let dictationModelsDir = "";
   let currentVoicePath = "";
@@ -163,6 +194,19 @@
   const formatVolume = (value) => `${Math.round(Number(value) * 100)}%`;
   const formatBytes = (bytes) =>
     `${(Number(bytes || 0) / (1024 * 1024)).toFixed(1)} MB`;
+  const formatStorageSize = (bytes) => {
+    const value = Math.max(0, Number(bytes) || 0);
+    if (value < 1024) return `${value} B`;
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+    if (value < 1024 * 1024 * 1024) {
+      return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  };
+  const unusedFileLabel = (count) =>
+    `${count} file${count === 1 ? "" : "s"}`;
+  const choiceValue = (value, allowed, fallback) =>
+    allowed.includes(value) ? value : fallback;
   const normalizePath = (path) =>
     String(path ?? "")
       .replace(/\//g, "\\")
@@ -209,11 +253,135 @@
     }
   }
 
-  function markThemeChoice() {
-    for (const input of els.themeInputs) {
-      const option = input.closest(".theme-option");
-      if (option) option.dataset.checked = input.checked ? "true" : "false";
+  function markRadioChoice(input) {
+    const option = input.closest(".theme-option");
+    if (option) option.dataset.checked = input.checked ? "true" : "false";
+  }
+
+  function markRadioGroup(inputs) {
+    for (const input of inputs) markRadioChoice(input);
+  }
+
+  function setRadioValue(inputs, value) {
+    for (const input of inputs) {
+      input.checked = input.value === value;
+      markRadioChoice(input);
     }
+  }
+
+  function markThemeChoice() {
+    markRadioGroup(els.themeInputs);
+  }
+
+  function closeResetConfirm() {
+    els.resetConfirm.hidden = true;
+    els.resetBtn.hidden = false;
+  }
+
+  function closeRemoveConfirm() {
+    els.removeUnusedConfirm.hidden = true;
+    els.removeUnusedBtn.hidden = false;
+  }
+
+  function populateMicrophones(selected) {
+    const value = String(selected ?? "").trim();
+    const names = [];
+    for (const raw of Array.isArray(microphones) ? microphones : []) {
+      const name = String(raw ?? "").trim();
+      if (
+        name &&
+        !names.some((existing) => existing.toLowerCase() === name.toLowerCase())
+      ) {
+        names.push(name);
+      }
+    }
+
+    const select = els.dictationMicrophone;
+    select.replaceChildren();
+    const defaultOption = document.createElement("option");
+    defaultOption.value = "";
+    defaultOption.textContent = "Default (system microphone)";
+    select.append(defaultOption);
+
+    for (const name of names) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      select.append(option);
+    }
+
+    let matched = "";
+    if (value) {
+      const found = names.find(
+        (name) => name.toLowerCase() === value.toLowerCase(),
+      );
+      if (found) {
+        matched = found;
+      } else {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = `${value} (not connected)`;
+        select.append(option);
+        matched = value;
+      }
+    }
+    select.value = matched;
+    currentMicrophone = matched;
+  }
+
+  function renderStorage() {
+    els.downloadedSize.textContent = formatStorageSize(storage.downloadedBytes);
+    els.unusedSize.textContent =
+      storage.unusedFiles === 0
+        ? "None"
+        : `${formatStorageSize(storage.unusedBytes)} · ${unusedFileLabel(storage.unusedFiles)}`;
+    els.removeUnusedText.textContent = `Remove ${unusedFileLabel(storage.unusedFiles)} (${formatStorageSize(storage.unusedBytes)})? The voice and model in use, and files added by hand, are kept.`;
+    if (storage.unusedFiles === 0) closeRemoveConfirm();
+    updateStorageActions();
+  }
+
+  function applyStorageSummary(view) {
+    if (typeof view?.downloadedBytes === "number") {
+      storage.downloadedBytes = view.downloadedBytes;
+    }
+    if (typeof view?.unusedBytes === "number") {
+      storage.unusedBytes = view.unusedBytes;
+    }
+    if (typeof view?.unusedFiles === "number") {
+      storage.unusedFiles = view.unusedFiles;
+    }
+    renderStorage();
+  }
+
+  function updateStorageActions() {
+    const blocked = busy || resetBusy || removeBusy;
+    els.resetBtn.disabled = blocked;
+    els.resetConfirmBtn.disabled = blocked;
+    els.resetCancelBtn.disabled = resetBusy;
+    els.removeUnusedBtn.disabled =
+      storage.unusedFiles === 0 || blocked || downloadBusy;
+    els.removeUnusedBtn.title =
+      storage.unusedFiles === 0
+        ? "No unused downloaded files."
+        : downloadBusy
+          ? "Cancel the running download first."
+          : "";
+    els.removeUnusedConfirmBtn.disabled =
+      storage.unusedFiles === 0 || blocked || downloadBusy;
+    els.removeUnusedCancelBtn.disabled = removeBusy;
+  }
+
+  function updateDictationGuide() {
+    if (!els.dictationStepStart || !els.dictationStepStop) return;
+    const toggle = currentDictationMode === "toggle";
+    const copyOnly = currentDictationOutput === "clipboard";
+    els.dictationStepStart.textContent = toggle
+      ? "Press your dictation hotkey and speak."
+      : "Hold your dictation hotkey and speak.";
+    const stopText = toggle ? "Press it again to stop." : "Release the hotkey.";
+    els.dictationStepStop.textContent = copyOnly
+      ? `${stopText} The text is copied to your clipboard and left there.`
+      : `${stopText} The text is pasted at the cursor and your clipboard is put back.`;
   }
 
   function renderTheme(theme) {
@@ -297,8 +465,13 @@
       Boolean(currentDictationHotkey) &&
       Boolean(currentDictationModel) &&
       !hotkeysConflict(currentHotkey, currentDictationHotkey);
+    const blocked = busy || resetBusy || removeBusy;
     const canSave =
-      dirty && !busy && valid && hotkeysReady && Boolean(currentVoicePath);
+      dirty &&
+      !blocked &&
+      valid &&
+      hotkeysReady &&
+      Boolean(currentVoicePath);
     els.saveBtn.disabled = !canSave;
     if (!currentVoicePath) {
       els.saveBtn.title = "Choose a voice first.";
@@ -310,6 +483,7 @@
       els.saveBtn.title = "";
     }
     els.dirtyIndicator.hidden = !dirty;
+    updateStorageActions();
   }
 
   function setDirty(value) {
@@ -845,6 +1019,7 @@
     try {
       const view = await invoke("get_settings");
       applyDictationState(view);
+      applyStorageSummary(view);
     } catch {
       renderDictationModels();
     }
@@ -944,9 +1119,26 @@
   }
 
   function renderView(view) {
+    closeResetConfirm();
+    closeRemoveConfirm();
     currentHotkey = view.hotkey;
     currentDictationHotkey = view.dictationHotkey || "Ctrl+Alt+D";
     currentDictationModel = view.dictationModel || "base.en";
+    currentDictationMode = choiceValue(
+      view.dictationMode,
+      ["hold", "toggle"],
+      "hold",
+    );
+    currentDictationOutput = choiceValue(
+      view.dictationOutput,
+      ["paste", "clipboard"],
+      "paste",
+    );
+    currentHudPosition = choiceValue(
+      view.hudPosition,
+      ["top", "cursor", "bottom"],
+      "top",
+    );
     dictationModels = Array.isArray(view.dictationModels)
       ? view.dictationModels
       : [];
@@ -958,9 +1150,23 @@
     els.volume.value = String(view.volume);
     els.maxChars.value = String(view.maxChars);
     els.beep.checked = Boolean(view.beep);
+    els.autostart.checked = Boolean(view.autostart);
     renderTheme(view.theme);
     els.speedValue.textContent = formatSpeed(view.speed);
     els.volumeValue.textContent = formatVolume(view.volume);
+    const sentencePauseMs = Number(view.sentencePauseMs) || 0;
+    els.sentencePause.value = String(sentencePauseMs);
+    els.sentencePauseValue.textContent = `${sentencePauseMs} ms`;
+    setRadioValue(els.dictationModeInputs, currentDictationMode);
+    microphones = Array.isArray(view.microphones) ? view.microphones : [];
+    populateMicrophones(view.dictationMicrophone || "");
+    els.dictationSoundCue.checked = Boolean(view.dictationSoundCue);
+    els.dictationTrailingSpace.checked = Boolean(view.dictationTrailingSpace);
+    setRadioValue(els.dictationOutputInputs, currentDictationOutput);
+    els.hudEnabled.checked = Boolean(view.hudEnabled);
+    setRadioValue(els.hudPositionInputs, currentHudPosition);
+    updateDictationGuide();
+    applyStorageSummary(view);
     els.appVersion.textContent = view.version ? `v${view.version}` : "";
     els.appVersion.title = view.configPath
       ? `Config: ${view.configPath}`
@@ -986,7 +1192,28 @@
     currentVoicePath = view.voiceModelPath || "";
     catalog = Array.isArray(view.catalog) ? view.catalog : [];
     installedVoices = Array.isArray(view.voices) ? view.voices : [];
+    applyStorageSummary(view);
     renderVoices();
+    syncActions();
+  }
+
+  function applyCleanupState(view) {
+    if (typeof view?.voiceModelPath === "string" && view.voiceModelPath) {
+      currentVoicePath = view.voiceModelPath;
+    }
+    if (Array.isArray(view?.catalog)) catalog = view.catalog;
+    if (Array.isArray(view?.voices)) installedVoices = view.voices;
+    if (Array.isArray(view?.dictationModels)) {
+      dictationModels = view.dictationModels;
+    }
+    if (typeof view?.dictationModelsDir === "string") {
+      dictationModelsDir = view.dictationModelsDir;
+      els.modelsPath.textContent = dictationModelsDir || "Unavailable";
+      els.modelsPath.title = dictationModelsDir || "";
+    }
+    applyStorageSummary(view);
+    renderVoices();
+    renderDictationModels();
     syncActions();
   }
 
@@ -1090,6 +1317,8 @@
 
   async function closeWindow() {
     if (recording) stopRecording();
+    closeResetConfirm();
+    closeRemoveConfirm();
     // Drop an unsaved theme preview; the next open reads the saved value.
     if (currentTheme !== savedTheme) {
       currentTheme = savedTheme;
@@ -1207,6 +1436,158 @@
     setDirty(true);
   });
 
+  els.autostart.addEventListener("change", () => {
+    setDirty(true);
+  });
+
+  els.sentencePause.addEventListener("input", () => {
+    els.sentencePauseValue.textContent = `${Number(els.sentencePause.value)} ms`;
+    setDirty(true);
+  });
+
+  for (const input of els.dictationModeInputs) {
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      currentDictationMode = input.value;
+      markRadioGroup(els.dictationModeInputs);
+      updateDictationGuide();
+      setDirty(true);
+    });
+  }
+
+  els.dictationMicrophone.addEventListener("change", () => {
+    currentMicrophone = els.dictationMicrophone.value;
+    setDirty(true);
+  });
+
+  els.dictationSoundCue.addEventListener("change", () => {
+    setDirty(true);
+  });
+
+  els.dictationTrailingSpace.addEventListener("change", () => {
+    setDirty(true);
+  });
+
+  for (const input of els.dictationOutputInputs) {
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      currentDictationOutput = input.value;
+      markRadioGroup(els.dictationOutputInputs);
+      updateDictationGuide();
+      setDirty(true);
+    });
+  }
+
+  els.hudEnabled.addEventListener("change", () => {
+    setDirty(true);
+  });
+
+  for (const input of els.hudPositionInputs) {
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      currentHudPosition = input.value;
+      markRadioGroup(els.hudPositionInputs);
+      setDirty(true);
+    });
+  }
+
+  els.resetBtn.addEventListener("click", () => {
+    if (els.resetBtn.disabled) return;
+    els.resetBtn.hidden = true;
+    els.resetConfirm.hidden = false;
+    els.resetCancelBtn.focus();
+  });
+
+  els.resetCancelBtn.addEventListener("click", () => {
+    if (resetBusy) return;
+    closeResetConfirm();
+    els.resetBtn.focus();
+  });
+
+  els.resetConfirmBtn.addEventListener("click", async () => {
+    if (!invoke || resetBusy) return;
+    resetBusy = true;
+    els.resetConfirmBtn.textContent = "Resetting…";
+    syncActions();
+    try {
+      const view = await invoke("reset_settings");
+      renderView(view);
+      setStatus("Settings reset to defaults.", "ok");
+    } catch (err) {
+      setStatus(errorText(err), "error");
+    } finally {
+      resetBusy = false;
+      els.resetConfirmBtn.textContent = "Reset settings";
+      closeResetConfirm();
+      syncActions();
+    }
+  });
+
+  els.removeUnusedBtn.addEventListener("click", () => {
+    if (els.removeUnusedBtn.disabled) return;
+    renderStorage();
+    els.removeUnusedBtn.hidden = true;
+    els.removeUnusedConfirm.hidden = false;
+    els.removeUnusedCancelBtn.focus();
+  });
+
+  els.removeUnusedCancelBtn.addEventListener("click", () => {
+    if (removeBusy) return;
+    closeRemoveConfirm();
+    renderStorage();
+    els.removeUnusedBtn.focus();
+  });
+
+  els.removeUnusedConfirmBtn.addEventListener("click", async () => {
+    if (!invoke || removeBusy) return;
+    if (downloadBusy) {
+      setStatus(
+        "Cancel the running download before removing unused files.",
+        "error",
+      );
+      return;
+    }
+    if (storage.unusedFiles === 0) {
+      closeRemoveConfirm();
+      renderStorage();
+      return;
+    }
+    const beforeFiles = storage.unusedFiles;
+    const beforeBytes = storage.unusedBytes;
+    removeBusy = true;
+    els.removeUnusedConfirmBtn.textContent = "Removing…";
+    syncActions();
+    try {
+      const view = await invoke("remove_unused_files", {
+        keepVoicePath: currentVoicePath,
+        keepDictationModel: currentDictationModel,
+      });
+      applyCleanupState(view);
+      const removedFiles = Math.max(0, beforeFiles - storage.unusedFiles);
+      const removedBytes = Math.max(0, beforeBytes - storage.unusedBytes);
+      setStatus(
+        removedFiles > 0
+          ? `Removed ${unusedFileLabel(removedFiles)} (${formatStorageSize(removedBytes)}).`
+          : "No unused files were removed.",
+        "ok",
+      );
+    } catch (err) {
+      try {
+        const view = await invoke("get_settings");
+        applyCleanupState(view);
+      } catch {
+        // Keep the error from the remove command.
+      }
+      setStatus(errorText(err), "error");
+    } finally {
+      removeBusy = false;
+      els.removeUnusedConfirmBtn.textContent = "Remove files";
+      closeRemoveConfirm();
+      renderStorage();
+      syncActions();
+    }
+  });
+
   for (const input of els.themeInputs) {
     input.addEventListener("change", () => {
       if (!input.checked) return;
@@ -1245,6 +1626,17 @@
       return;
     }
 
+    const sentencePauseMs = Number(els.sentencePause.value);
+    if (
+      !Number.isInteger(sentencePauseMs) ||
+      sentencePauseMs < 0 ||
+      sentencePauseMs > 500
+    ) {
+      showPage("reading");
+      setStatus("Pause between sentences must be between 0 and 500 ms.", "error");
+      return;
+    }
+
     busy = true;
     els.saveBtn.textContent = "Saving…";
     syncActions();
@@ -1261,6 +1653,15 @@
           voiceModelPath: currentVoicePath,
           dictationHotkey: currentDictationHotkey,
           dictationModel: currentDictationModel,
+          autostart: els.autostart.checked,
+          hudEnabled: els.hudEnabled.checked,
+          hudPosition: currentHudPosition,
+          sentencePauseMs,
+          dictationMode: currentDictationMode,
+          dictationMicrophone: currentMicrophone,
+          dictationSoundCue: els.dictationSoundCue.checked,
+          dictationTrailingSpace: els.dictationTrailingSpace.checked,
+          dictationOutput: currentDictationOutput,
         },
       });
       renderView(view);

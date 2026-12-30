@@ -1,9 +1,12 @@
 use crate::app::{register_dictation_hotkey, register_global_hotkey, SpeechRuntime};
 use crate::catalog::{CatalogVoice, VoiceCatalog};
-use crate::config::{self, Config, Theme};
+use crate::config::{self, Config, DictationMode, DictationOutput, HudPosition, Theme};
+use crate::dictation::capture::available_microphone_names;
 use crate::dictation::catalog::{DictationCatalog, DictationModelView};
+use crate::download;
 use crate::platform;
 use crate::speech::LiveSettings;
+use crate::storage::{self, StorageSummary};
 use crate::voices::{self, VoiceInfo};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -41,6 +44,7 @@ pub struct AppSettings {
     pub dictation_catalog: DictationCatalog,
     pub python_exe: PathBuf,
     pub python_path: Option<PathBuf>,
+    pub default_voice_path: PathBuf,
 }
 
 /// Values shown in the settings window.
@@ -63,9 +67,23 @@ pub struct SettingsView {
     pub dictation_model: String,
     pub dictation_models: Vec<DictationModelView>,
     pub dictation_models_dir: String,
+    pub autostart: bool,
+    pub hud_enabled: bool,
+    pub hud_position: String,
+    pub sentence_pause_ms: u64,
+    pub dictation_mode: String,
+    pub dictation_microphone: String,
+    pub dictation_sound_cue: bool,
+    pub dictation_trailing_space: bool,
+    pub dictation_output: String,
+    pub microphones: Vec<String>,
+    pub downloaded_bytes: u64,
+    pub unused_bytes: u64,
+    pub unused_files: usize,
 }
 
 impl SettingsView {
+    #[allow(clippy::too_many_arguments)]
     fn from_config(
         config: &Config,
         config_path: &Path,
@@ -74,6 +92,8 @@ impl SettingsView {
         voices_dir: &Path,
         dictation_models: Vec<DictationModelView>,
         dictation_models_dir: &Path,
+        microphones: Vec<String>,
+        storage: StorageSummary,
     ) -> Self {
         Self {
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -92,6 +112,19 @@ impl SettingsView {
             dictation_model: config.dictation_model.clone(),
             dictation_models,
             dictation_models_dir: dictation_models_dir.display().to_string(),
+            autostart: config.autostart,
+            hud_enabled: config.hud_enabled,
+            hud_position: config.hud_position.as_str().to_string(),
+            sentence_pause_ms: config.sentence_pause_ms,
+            dictation_mode: config.dictation_mode.as_str().to_string(),
+            dictation_microphone: config.dictation_microphone.clone(),
+            dictation_sound_cue: config.dictation_sound_cue,
+            dictation_trailing_space: config.dictation_trailing_space,
+            dictation_output: config.dictation_output.as_str().to_string(),
+            microphones,
+            downloaded_bytes: storage.downloaded_bytes,
+            unused_bytes: storage.unused_bytes,
+            unused_files: storage.unused_files,
         }
     }
 }
@@ -117,6 +150,15 @@ pub struct SettingsInput {
     pub voice_model_path: String,
     pub dictation_hotkey: String,
     pub dictation_model: String,
+    pub autostart: bool,
+    pub hud_enabled: bool,
+    pub hud_position: String,
+    pub sentence_pause_ms: u64,
+    pub dictation_mode: String,
+    pub dictation_microphone: String,
+    pub dictation_sound_cue: bool,
+    pub dictation_trailing_space: bool,
+    pub dictation_output: String,
 }
 
 /// Settings that passed validation, with trimmed hotkeys.
@@ -131,6 +173,15 @@ pub struct ValidatedSettings {
     pub voice_model_path: String,
     pub dictation_hotkey: String,
     pub dictation_model: String,
+    pub autostart: bool,
+    pub hud_enabled: bool,
+    pub hud_position: HudPosition,
+    pub sentence_pause_ms: u64,
+    pub dictation_mode: DictationMode,
+    pub dictation_microphone: String,
+    pub dictation_sound_cue: bool,
+    pub dictation_trailing_space: bool,
+    pub dictation_output: DictationOutput,
 }
 
 /// Validate every field before anything is persisted or re-registered.
@@ -198,6 +249,26 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
     let theme = Theme::parse(&input.theme)
         .ok_or_else(|| "Theme must be system, light or dark.".to_string())?;
 
+    let hud_position = HudPosition::parse(&input.hud_position)
+        .ok_or_else(|| "Floating indicator position must be top, cursor or bottom.".to_string())?;
+    let dictation_mode = DictationMode::parse(&input.dictation_mode)
+        .ok_or_else(|| "Dictation mode must be hold or toggle.".to_string())?;
+    let dictation_output = DictationOutput::parse(&input.dictation_output)
+        .ok_or_else(|| "Dictation output must be paste or clipboard.".to_string())?;
+    if input.sentence_pause_ms > config::MAX_SENTENCE_PAUSE_MS {
+        return Err(format!(
+            "Pause between sentences must be between {} and {} ms.",
+            config::MIN_SENTENCE_PAUSE_MS,
+            config::MAX_SENTENCE_PAUSE_MS
+        ));
+    }
+    let dictation_microphone = input.dictation_microphone.trim().to_string();
+    if dictation_microphone.chars().count() > 512
+        || dictation_microphone.chars().any(char::is_control)
+    {
+        return Err("Microphone name is not valid.".to_string());
+    }
+
     let voice_path = input.voice_model_path.trim();
     if voice_path.is_empty() {
         return Err("Choose a voice.".to_string());
@@ -215,6 +286,15 @@ pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String
         voice_model_path: voice_path.to_string_lossy().into_owned(),
         dictation_hotkey,
         dictation_model,
+        autostart: input.autostart,
+        hud_enabled: input.hud_enabled,
+        hud_position,
+        sentence_pause_ms: input.sentence_pause_ms,
+        dictation_mode,
+        dictation_microphone,
+        dictation_sound_cue: input.dictation_sound_cue,
+        dictation_trailing_space: input.dictation_trailing_space,
+        dictation_output,
     })
 }
 
@@ -266,6 +346,13 @@ fn collect_view(state: &AppSettings, config: &Config) -> SettingsView {
     let voices = voices::collect_voices(&state.voice_dirs, Path::new(&config.voice_model_path));
     let catalog = state.catalog.views(&state.voices_dir);
     let dictation_models = state.dictation_catalog.views(&state.models_dir);
+    let storage = storage::summarize(
+        config,
+        &state.catalog,
+        &state.dictation_catalog,
+        &state.voices_dir,
+        &state.models_dir,
+    );
     SettingsView::from_config(
         config,
         &state.config_path,
@@ -274,6 +361,8 @@ fn collect_view(state: &AppSettings, config: &Config) -> SettingsView {
         &state.voices_dir,
         dictation_models,
         &state.models_dir,
+        available_microphone_names(),
+        storage,
     )
 }
 
@@ -436,6 +525,63 @@ pub fn save_settings(
     runtime: State<'_, Mutex<Option<SpeechRuntime>>>,
     input: SettingsInput,
 ) -> Result<SettingsView, String> {
+    apply_settings(&app, state.inner(), runtime.inner(), input)
+}
+
+/// Restore every documented default while keeping installed voices and models.
+///
+/// The bundled default voice is selected when it is usable; otherwise the
+/// current voice stays selected. The startup entry is removed by the same
+/// save path.
+#[tauri::command]
+pub fn reset_settings(
+    app: AppHandle,
+    state: State<'_, AppSettings>,
+    runtime: State<'_, Mutex<Option<SpeechRuntime>>>,
+) -> Result<SettingsView, String> {
+    let current_voice = {
+        let config = state
+            .config
+            .lock()
+            .map_err(|_| "Settings are unavailable.".to_string())?;
+        config.voice_model_path.clone()
+    };
+    let voice_model_path = if voices::validate_voice_path(&state.default_voice_path).is_ok() {
+        state.default_voice_path.clone()
+    } else {
+        PathBuf::from(current_voice)
+    };
+    let input = SettingsInput {
+        hotkey: config::DEFAULT_HOTKEY.to_string(),
+        speed: config::DEFAULT_SPEED,
+        volume: config::DEFAULT_VOLUME,
+        max_chars: config::DEFAULT_MAX_CHARS,
+        beep: config::DEFAULT_BEEP,
+        theme: config::DEFAULT_THEME.as_str().to_string(),
+        voice_model_path: voice_model_path.to_string_lossy().into_owned(),
+        dictation_hotkey: config::DEFAULT_DICTATION_HOTKEY.to_string(),
+        dictation_model: config::DEFAULT_DICTATION_MODEL.to_string(),
+        autostart: config::DEFAULT_AUTOSTART,
+        hud_enabled: config::DEFAULT_HUD_ENABLED,
+        hud_position: config::DEFAULT_HUD_POSITION.as_str().to_string(),
+        sentence_pause_ms: config::DEFAULT_SENTENCE_PAUSE_MS,
+        dictation_mode: config::DEFAULT_DICTATION_MODE.as_str().to_string(),
+        dictation_microphone: config::DEFAULT_DICTATION_MICROPHONE.to_string(),
+        dictation_sound_cue: config::DEFAULT_DICTATION_SOUND_CUE,
+        dictation_trailing_space: config::DEFAULT_DICTATION_TRAILING_SPACE,
+        dictation_output: config::DEFAULT_DICTATION_OUTPUT.as_str().to_string(),
+    };
+    let view = apply_settings(&app, state.inner(), runtime.inner(), input)?;
+    tracing::info!("Settings reset to defaults");
+    Ok(view)
+}
+
+fn apply_settings(
+    app: &AppHandle,
+    state: &AppSettings,
+    runtime: &Mutex<Option<SpeechRuntime>>,
+    input: SettingsInput,
+) -> Result<SettingsView, String> {
     let validated = validate_input(&input)?;
     let Some(model_entry) = state.dictation_catalog.find(&validated.dictation_model) else {
         return Err("That dictation model is not available.".to_string());
@@ -465,10 +611,20 @@ pub fn save_settings(
         Path::new(&validated.voice_model_path),
     );
 
+    let autostart_changed = validated.autostart != config.autostart;
+    let autostart_exe = if autostart_changed {
+        Some(
+            std::env::current_exe()
+                .map_err(|err| format!("Could not locate SpeakIt for autostart: {err}"))?,
+        )
+    } else {
+        None
+    };
+
     // Register each new hotkey while its old one still works, so a conflict
     // leaves the app unchanged. Roll back any new registration on failure.
     if hotkey_changed {
-        register_global_hotkey(&app, &validated.hotkey).map_err(|err| {
+        register_global_hotkey(app, &validated.hotkey).map_err(|err| {
             format!(
                 "Could not register {} ({err}). The previous hotkey is still active.",
                 validated.hotkey
@@ -476,7 +632,7 @@ pub fn save_settings(
         })?;
     }
     if dictation_hotkey_changed {
-        if let Err(err) = register_dictation_hotkey(&app, &validated.dictation_hotkey) {
+        if let Err(err) = register_dictation_hotkey(app, &validated.dictation_hotkey) {
             if hotkey_changed {
                 let _ = app.global_shortcut().unregister(new_shortcut);
             }
@@ -491,8 +647,7 @@ pub fn save_settings(
     let mut engine_started = false;
     if voice_changed {
         let voice_change_result =
-            match request_voice_change(runtime.inner(), PathBuf::from(&validated.voice_model_path))
-            {
+            match request_voice_change(runtime, PathBuf::from(&validated.voice_model_path)) {
                 Ok(Some(rx)) => match wait_for_voice_result(rx, "Voice switch") {
                     Ok(()) => {
                         voice_switched = true;
@@ -504,8 +659,8 @@ pub fn save_settings(
                     // No engine is running yet (common after a first-run download).
                     // Start it now so the chosen voice applies without a restart.
                     match crate::app::start_speech_runtime(
-                        &app,
-                        state.inner(),
+                        app,
+                        state,
                         PathBuf::from(&validated.voice_model_path),
                     ) {
                         Ok(()) => {
@@ -529,6 +684,23 @@ pub fn save_settings(
         }
     }
 
+    if let Some(exe) = autostart_exe.as_deref() {
+        if let Err(err) = platform::set_autostart(validated.autostart, exe) {
+            rollback_settings_changes(
+                app,
+                runtime,
+                hotkey_changed,
+                new_shortcut,
+                dictation_hotkey_changed,
+                new_dictation_shortcut,
+                voice_switched,
+                &old_voice,
+                engine_started,
+            );
+            return Err(err);
+        }
+    }
+
     let mut updated = config.clone();
     updated.hotkey = validated.hotkey;
     updated.speed = validated.speed;
@@ -539,29 +711,36 @@ pub fn save_settings(
     updated.voice_model_path = validated.voice_model_path;
     updated.dictation_hotkey = validated.dictation_hotkey;
     updated.dictation_model = dictation_model;
+    updated.autostart = validated.autostart;
+    updated.hud_enabled = validated.hud_enabled;
+    updated.hud_position = validated.hud_position;
+    updated.sentence_pause_ms = validated.sentence_pause_ms;
+    updated.dictation_mode = validated.dictation_mode;
+    updated.dictation_microphone = validated.dictation_microphone;
+    updated.dictation_sound_cue = validated.dictation_sound_cue;
+    updated.dictation_trailing_space = validated.dictation_trailing_space;
+    updated.dictation_output = validated.dictation_output;
 
     if let Err(err) = config::save_to_path(&state.config_path, &updated) {
-        // The old shortcuts were never unregistered, so dropping the new ones
-        // is enough to leave the previous hotkeys working.
-        if hotkey_changed {
-            let _ = app.global_shortcut().unregister(new_shortcut);
-        }
-        if dictation_hotkey_changed {
-            let _ = app.global_shortcut().unregister(new_dictation_shortcut);
-        }
-        if voice_switched {
-            if let Ok(Some(rx)) = request_voice_change(runtime.inner(), PathBuf::from(&old_voice)) {
-                if let Err(revert_err) = wait_for_voice_result(rx, "Restore previous voice") {
-                    tracing::error!(error = %revert_err, "Failed to restore the previous voice");
-                }
+        if let Some(exe) = autostart_exe.as_deref() {
+            if let Err(revert) = platform::set_autostart(config.autostart, exe) {
+                tracing::warn!(
+                    error = %revert,
+                    "Could not restore the previous Windows startup entry"
+                );
             }
         }
-        if engine_started {
-            // Restore the previous "no engine" state.
-            if let Ok(mut guard) = runtime.lock() {
-                drop(guard.take());
-            }
-        }
+        rollback_settings_changes(
+            app,
+            runtime,
+            hotkey_changed,
+            new_shortcut,
+            dictation_hotkey_changed,
+            new_dictation_shortcut,
+            voice_switched,
+            &old_voice,
+            engine_started,
+        );
         return Err(format!("Could not save settings: {err}"));
     }
 
@@ -580,12 +759,18 @@ pub fn save_settings(
     }
 
     *config = updated.clone();
+    if !updated.hud_enabled {
+        if let Some(hud) = app.try_state::<Arc<crate::hud::Hud>>() {
+            hud.hide_now();
+        }
+    }
     if let Ok(mut live) = state.live.lock() {
         *live = LiveSettings::new(
             updated.piper_length_scale(),
             updated.volume as f32,
             updated.max_chars,
             updated.beep,
+            updated.sentence_pause_ms,
         );
     } else {
         tracing::warn!("Live settings lock failed; changes apply after restart");
@@ -601,10 +786,109 @@ pub fn save_settings(
         voice = %updated.voice_model_path,
         dictation_hotkey = %updated.dictation_hotkey,
         dictation_model = %updated.dictation_model,
+        autostart = updated.autostart,
+        hud_enabled = updated.hud_enabled,
+        hud_position = updated.hud_position.as_str(),
+        sentence_pause_ms = updated.sentence_pause_ms,
+        dictation_mode = updated.dictation_mode.as_str(),
+        dictation_output = updated.dictation_output.as_str(),
         "Settings saved"
     );
 
-    Ok(collect_view(&state, &updated))
+    Ok(collect_view(state, &updated))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rollback_settings_changes(
+    app: &AppHandle,
+    runtime: &Mutex<Option<SpeechRuntime>>,
+    hotkey_changed: bool,
+    new_shortcut: Shortcut,
+    dictation_hotkey_changed: bool,
+    new_dictation_shortcut: Shortcut,
+    voice_switched: bool,
+    old_voice: &str,
+    engine_started: bool,
+) {
+    // The old shortcuts were never unregistered, so dropping the new ones is
+    // enough to leave the previous hotkeys working.
+    if hotkey_changed {
+        let _ = app.global_shortcut().unregister(new_shortcut);
+    }
+    if dictation_hotkey_changed {
+        let _ = app.global_shortcut().unregister(new_dictation_shortcut);
+    }
+    if voice_switched {
+        if let Ok(Some(rx)) = request_voice_change(runtime, PathBuf::from(old_voice)) {
+            if let Err(revert_err) = wait_for_voice_result(rx, "Restore previous voice") {
+                tracing::error!(error = %revert_err, "Failed to restore the previous voice");
+            }
+        }
+    }
+    if engine_started {
+        // Restore the previous "no engine" state.
+        if let Ok(mut guard) = runtime.lock() {
+            drop(guard.take());
+        }
+    }
+}
+
+/// Remove unused catalog voices/models and stale partial downloads.
+///
+/// Refuses while a download is running. The selected voice and dictation
+/// model and hand-added files are never removed.
+#[tauri::command]
+pub fn remove_unused_files(
+    app: AppHandle,
+    state: State<'_, AppSettings>,
+    keep_voice_path: Option<String>,
+    keep_dictation_model: Option<String>,
+) -> Result<SettingsView, String> {
+    let downloads = app
+        .try_state::<Arc<download::DownloadManager>>()
+        .ok_or_else(|| "Download state is unavailable.".to_string())?;
+    if downloads.is_active() {
+        return Err("Cancel the running download before removing unused files.".to_string());
+    }
+    let config = state
+        .config
+        .lock()
+        .map_err(|_| "Settings are unavailable.".to_string())?;
+    // Protect what the open window currently has selected, even when that
+    // selection has not been saved yet, so cleanup never deletes a file the
+    // user just picked.
+    let mut protected = config.clone();
+    if let Some(path) = keep_voice_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        if voices::validate_voice_path(Path::new(path)).is_ok() {
+            protected.voice_model_path = path.to_string();
+        }
+    }
+    if let Some(model) = keep_dictation_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    {
+        if state.dictation_catalog.find(model).is_some() {
+            protected.dictation_model = model.to_string();
+        }
+    }
+    let removed = storage::remove_unused(
+        &protected,
+        &state.catalog,
+        &state.dictation_catalog,
+        &state.voices_dir,
+        &state.models_dir,
+    )?;
+    tracing::info!(
+        files = removed.files,
+        bytes = removed.bytes,
+        "Removed unused downloaded files"
+    );
+    Ok(collect_view(&state, &protected))
 }
 
 fn request_voice_preview(
@@ -682,6 +966,15 @@ mod tests {
             voice_model_path: test_voice().to_string_lossy().into_owned(),
             dictation_hotkey: "Ctrl+Alt+D".to_string(),
             dictation_model: "base.en".to_string(),
+            autostart: false,
+            hud_enabled: true,
+            hud_position: "top".to_string(),
+            sentence_pause_ms: 0,
+            dictation_mode: "hold".to_string(),
+            dictation_microphone: String::new(),
+            dictation_sound_cue: true,
+            dictation_trailing_space: false,
+            dictation_output: "paste".to_string(),
         }
     }
 
@@ -709,6 +1002,61 @@ mod tests {
             validated.voice_model_path,
             test_voice().display().to_string()
         );
+        assert!(!validated.autostart);
+        assert!(validated.hud_enabled);
+        assert_eq!(validated.hud_position, HudPosition::Top);
+        assert_eq!(validated.sentence_pause_ms, 0);
+        assert_eq!(validated.dictation_mode, DictationMode::Hold);
+        assert_eq!(validated.dictation_microphone, "");
+        assert!(validated.dictation_sound_cue);
+        assert!(!validated.dictation_trailing_space);
+        assert_eq!(validated.dictation_output, DictationOutput::Paste);
+    }
+
+    #[test]
+    fn validates_deferred_settings_and_trims_microphone() {
+        let mut settings = input("Ctrl+Alt+R", 1.0, 1.0, 100);
+        settings.hud_position = " Cursor ".to_string();
+        settings.sentence_pause_ms = 500;
+        settings.dictation_mode = " Toggle ".to_string();
+        settings.dictation_microphone = "  Microphone (USB)  ".to_string();
+        settings.dictation_output = "Clipboard".to_string();
+        settings.autostart = true;
+        settings.hud_enabled = false;
+        let validated = validate_input(&settings).expect("valid deferred settings");
+        assert_eq!(validated.hud_position, HudPosition::Cursor);
+        assert_eq!(validated.sentence_pause_ms, 500);
+        assert_eq!(validated.dictation_mode, DictationMode::Toggle);
+        assert_eq!(validated.dictation_microphone, "Microphone (USB)");
+        assert_eq!(validated.dictation_output, DictationOutput::Clipboard);
+        assert!(validated.autostart);
+        assert!(!validated.hud_enabled);
+
+        for raw in ["", "centre", "near-cursor"] {
+            settings.hud_position = raw.to_string();
+            assert!(validate_input(&settings).is_err(), "hud '{raw}'");
+        }
+        for raw in ["", "press", "once"] {
+            settings.hud_position = "top".to_string();
+            settings.dictation_mode = raw.to_string();
+            assert!(validate_input(&settings).is_err(), "mode '{raw}'");
+        }
+        for raw in ["", "both", "paste-only"] {
+            settings.dictation_mode = "hold".to_string();
+            settings.dictation_output = raw.to_string();
+            assert!(validate_input(&settings).is_err(), "output '{raw}'");
+        }
+        settings.dictation_output = "paste".to_string();
+        settings.sentence_pause_ms = config::MAX_SENTENCE_PAUSE_MS + 1;
+        assert_eq!(
+            validate_input(&settings),
+            Err("Pause between sentences must be between 0 and 500 ms.".to_string())
+        );
+        settings.sentence_pause_ms = 0;
+        settings.dictation_microphone = "bad\nname".to_string();
+        assert!(validate_input(&settings).is_err());
+        settings.dictation_microphone = "x".repeat(513);
+        assert!(validate_input(&settings).is_err());
     }
 
     #[test]

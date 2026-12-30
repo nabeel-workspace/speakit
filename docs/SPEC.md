@@ -57,6 +57,16 @@ No database. There are four small structures.
 | `volume` | number | `1.0` | allowed range 0.0 to 1.5 |
 | `max_chars` | integer | `20000` | text longer than this is cut at the last sentence end before the limit |
 | `beep` | boolean | `true` | play a short beep before and after each read |
+| `theme` | string | `"system"` | `system`, `light` or `dark` |
+| `autostart` | boolean | `false` | start SpeakIt when Windows starts; mirrored in the HKCU Run key |
+| `hud_enabled` | boolean | `true` | show the floating indicator; when false, errors go to tray notifications |
+| `hud_position` | string | `"top"` | `top`, `cursor` or `bottom` on the active monitor |
+| `sentence_pause_ms` | integer | `0` | silent pause between sentences, 0 to 500 ms |
+| `dictation_mode` | string | `"hold"` | `hold` (hold to talk) or `toggle` (press to start and stop) |
+| `dictation_microphone` | string | `""` | device name from the picker; empty means the default microphone |
+| `dictation_sound_cue` | boolean | `true` | short cue when recording starts and stops |
+| `dictation_trailing_space` | boolean | `false` | add one space after each dictation |
+| `dictation_output` | string | `"paste"` | `paste` at the cursor or `clipboard` only |
 
 Rules:
 - Missing file: create it with defaults.
@@ -106,12 +116,12 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 5. The new voice becomes the saved voice and the engine starts without a restart.
 6. Cancel or a failure deletes the `.part` files and leaves no usable partial file. **Retry** starts from zero.
 
-**Flow 5: hold-to-talk dictation** (see ADR 0005)
-1. User puts the cursor in any app, holds the dictation hotkey and speaks.
-2. On press, the runtime opens the default input device, records in memory (mixed to mono, resampled to 16 kHz, capped at 120 s), and shows the `listening` HUD. A press while recording or transcribing is ignored.
-3. On release, the recording stops. Short or quiet audio shows "No speech detected" and leaves the clipboard and cursor untouched.
+**Flow 5: dictation** (see ADR 0005)
+1. User puts the cursor in any app and uses the dictation hotkey. In the default **hold** mode they hold it and speak; in **toggle** mode they press once to start and press again to stop.
+2. On start, the runtime opens the selected input device (or the default), records in memory (mixed to mono, resampled to 16 kHz, capped at 120 s), shows the `listening` HUD and, when sound cue is on, plays the start cue. A press while transcribing is ignored; in hold mode a press while recording is ignored.
+3. On stop (release in hold mode, next press in toggle mode), the recording stops and, when sound cue is on, plays the stop cue. Short or quiet audio shows "No speech detected" and leaves the clipboard and cursor untouched.
 4. Otherwise the buffered audio goes to the dictation worker, which lazily loads and caches the selected Whisper model, transcribes locally (English, greedy, no context or timestamps) and shows the `transcribing` HUD.
-5. A non-empty transcript is inserted at the cursor through clipboard save, `Ctrl+V`, settle, and restore; the HUD briefly shows `inserted`. Empty, failed, clipboard-busy or paste-failed outcomes show a HUD error and leave the target untouched where possible.
+5. The trimmed transcript gets one trailing space when "Add a space" is on. In the default **paste** output it is inserted at the cursor through clipboard save, `Ctrl+V`, settle, and restore; in **clipboard** output it is written to the clipboard only. The HUD briefly shows `inserted`. Empty, failed, clipboard-busy, paste-failed or copy-failed outcomes show an error (HUD, or tray notification when the HUD is off) and leave the target untouched where possible.
 6. Audio and transcripts are never logged or written to disk; nothing is downloaded automatically.
 
 ## 2.6 Features and acceptance criteria
@@ -139,8 +149,9 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 ### F6: Built-in offline dictation
 - A fresh install has no dictation model; nothing downloads by itself. Pressing the dictation hotkey without a model shows "No dictation model — open Settings" and never touches the clipboard or target app.
 - The **Dictation** view lists the catalog models (`base.en`, `tiny.en`) with size, licence, source link, installed state, selection radio, Download/Cancel/Retry and progress. A model is renamed into `%APPDATA%\SpeakIt\models` only after size and SHA-256 verify.
-- Holding the dictation hotkey records from the default microphone in memory only (up to 120 s) with the `listening` HUD; releasing transcribes with the chosen model and inserts the text at the cursor via clipboard save/paste/restore, then shows `inserted`. The previous clipboard text is restored even when paste fails.
-- Short, silent or blank-transcript audio shows "No speech detected" and leaves the clipboard and target app untouched. Missing model, microphone failure, transcription failure, clipboard busy and paste failure each show their HUD error.
+- In hold mode, holding the dictation hotkey records from the selected or default microphone in memory only (up to 120 s) with the `listening` HUD; releasing transcribes with the chosen model and inserts the text at the cursor via clipboard save/paste/restore, then shows `inserted`. The previous clipboard text is restored even when paste fails. Toggle mode starts on one press and stops on the next; releases are ignored.
+- The Dictation view offers Hold to talk / Press to start & stop, a microphone picker (Default plus available microphones), a sound cue toggle for recording start and stop (the existing beep tone), an add-a-space-after-each-dictation toggle, and Paste at cursor / Copy to clipboard only. Clipboard-only output writes the transcript to the clipboard and does not paste or restore.
+- Short, silent or blank-transcript audio shows "No speech detected" and leaves the clipboard and target app untouched. Missing model, microphone failure, transcription failure, clipboard busy, paste failure and copy failure each show their error (HUD, or tray notification when the HUD is off).
 - The dictation model is loaded lazily and cached across dictations until the selected model changes. Dictation runs offline after the model download.
 - Saving a dictation hotkey that lacks a modifier, is invalid, or equals the read hotkey is rejected; a conflicting global shortcut rolls back with nothing saved.
 
@@ -150,8 +161,11 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 - Tooltip text is "SpeakIt" when idle and "SpeakIt: speaking" when speaking.
 - Only one copy of the app can run. A second launch (desktop or Start menu
   shortcut) exits immediately and opens Settings in the running copy.
-- Every launch opens Settings. This is how first install shows the voice
+- A normal launch opens Settings. This is how first install shows the voice
   catalog, and how the desktop and Start menu shortcuts open the window.
+- A Windows autostart launch (launched with `--autostart` from the HKCU Run key)
+  starts in the tray without opening Settings; a second launch while running
+  still opens Settings in the existing copy.
 
 ### F4: Piper stays loaded, sentence by sentence
 - Given the app has started, then the Piper process is started once per selected voice and kept alive. It is never restarted per read.
@@ -162,12 +176,14 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 - Given the app is running, when the user chooses **Settings…** from the tray or double-clicks the tray icon, then one centered window titled "SpeakIt Settings" opens. Closing it hides the window and leaves the app running.
 - The window opens at 960 x 540 (16:9) and can be resized or maximized, down to a 760 x 480 minimum so the sidebar and footer never collapse. The sidebar stays fixed and the footer stays pinned; when a view does not fit, that view scrolls.
 - The window has a left sidebar with **Hotkey**, **Dictation**, **Reading**, **Voices**, **Appearance** and **About**. Each is a separate view; the footer with status, unsaved state, Cancel and Save stays visible on every view.
-- The window edits the hotkey, dictation hotkey and model, speed, volume, max characters, voice, whether to beep before and after a read, and the theme.
-- **Appearance** offers **System**, **Light** and **Dark**. System follows the Windows app theme and follows a change to it while the window is open. The choice applies as soon as it is picked, is written by Save, and Cancel leaves the saved theme in place.
+- The window edits the hotkey, dictation hotkey and model, speed, volume, max characters, voice, whether to beep before and after a read, the theme, start-with-Windows, HUD visibility and position, sentence pause, dictation mode, microphone, cue, trailing space and output mode.
+- **General** also has Start SpeakIt when Windows starts and Reset settings to defaults. Reset asks for confirmation, restores the documented defaults immediately (including clearing the startup entry), keeps installed voices and models, and keeps the current voice if the default voice is not usable.
+- **Appearance** offers **System**, **Light** and **Dark**, plus the floating indicator toggle and position **Top centre**, **Near cursor** or **Bottom centre**. System follows the Windows app theme and follows a change to it while the window is open. The theme choice applies as soon as it is picked, is written by Save, and Cancel leaves the saved theme in place. When the floating indicator is off, errors still reach tray notifications.
 - Given the beep is on, a short tone plays before the first sentence and again when playback finishes. Stopping with the hotkey, a failed read, a preview and an empty selection do not add a trailing beep.
 - The voice list is built by scanning `%APPDATA%\SpeakIt\voices` and the installed `voices` folder for `.onnx` files that have a matching `.onnx.json` sidecar. Each entry shows a friendly name such as `Amy (US English, medium)`. **Rescan** rescans the folders, so adding files by hand needs no restart.
 - **Preview** on an installed voice speaks a fixed sample with that voice using the current speed and volume. It does not change the saved voice or `config.json`, and the normal hotkey stops it. Catalog **Sample** plays the hosted mp3 before a download.
-- **About** shows the version, a privacy note, the config, voices and models paths, and links to the source, issue tracker, licence, third-party notices and security policy. Only those fixed links and links that appear in the shipped catalog can be opened.
+- **Reading** offers a sentence pause from 0 to 500 ms (default 0) between sentences.
+- **About** shows the version, a privacy note, the config, voices and models paths, downloaded files size, a Remove unused voices/models button (with confirmation; never deletes the voice or model in use, hand-added files or files while a download is running), and links to the source, issue tracker, licence, third-party notices and security policy. Only those fixed links and links that appear in the shipped catalog can be opened.
 - On first run with no usable voice, the Voices view opens first so the download choice is the first thing in the window.
 - Closing the window or Cancel discards unsaved edits. Save is disabled while the form is clean or invalid, and switching or previewing a voice does not reset unsaved speed, volume, hotkey or max-chars edits. An invalid max-chars value marks the Reading nav item and shows the message in the footer on any view.
 - The hotkey is entered by pressing a combination with at least one modifier. Esc cancels recording. The value is shown in a form such as `Ctrl+Alt+R`.
@@ -178,7 +194,7 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 
 ## 2.7 Screens / API surface
 - One screen: the settings window (F5), opened from the tray and hidden on close. There is no main window.
-- The window talks to the app through eleven Tauri commands (`get_settings`, `save_settings`, `close_settings`, `list_voices`, `preview_voice`, `select_voice`, `open_link`, `download_voice`, `cancel_download`, `preview_sample`, `download_dictation_model`) and two progress events (`voice-download-progress`, `dictation-model-progress`) plus `settings-hidden`, which resets unsaved edits when the window is hidden.
+- The window talks to the app through thirteen Tauri commands (`get_settings`, `save_settings`, `close_settings`, `reset_settings`, `list_voices`, `preview_voice`, `select_voice`, `open_link`, `download_voice`, `cancel_download`, `preview_sample`, `download_dictation_model`, `remove_unused_files`) and two progress events (`voice-download-progress`, `dictation-model-progress`) plus `settings-hidden`, which resets unsaved edits when the window is hidden.
 - Esc to stop is **not** in v1. Reason: a global Esc hook would break Esc in other apps. Only the hotkey stops speech or switches to a new selection.
 
 ## 2.8 Non-goals for v1
@@ -188,7 +204,6 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 - Kokoro or any second engine
 - Highlighting the spoken word
 - Reading queue or history
-- Autostart with Windows
 - Auto-update
 - Saving audio to a file
 
@@ -202,6 +217,7 @@ src-tauri/src/
   catalog.rs         shipped voice catalog: parse, validate, views
   download.rs        the only network code: stream, hash, verify, install
   settings.rs        settings window commands + validation (pure parts unit-tested)
+  storage.rs         downloaded files size and unused voice/model cleanup
   voices.rs          voice discovery, friendly names, path validation
   sentences.rs       sentence splitter (pure, unit-tested)
   dictation/
@@ -215,8 +231,8 @@ src-tauri/src/
     piper.rs         Piper child-process engine
     player.rs        audio playback + stop
   platform/
-    mod.rs           trait SelectionReader, TextInserter
-    windows.rs       Ctrl+C trick, clipboard save/restore, Ctrl+V paste
+    mod.rs           trait SelectionReader, TextInserter, clipboard/cursor/autostart wrappers
+    windows.rs       Ctrl+C trick, clipboard save/restore, Ctrl+V paste, HKCU Run, cursor
 ```
 - All Windows-specific code lives in `platform/windows.rs`. This keeps later macOS and Linux work small.
 - The settings window is the only UI: plain HTML/CSS/JS in `dist/`, loaded by Tauri. No frontend framework, dev server, or network access.

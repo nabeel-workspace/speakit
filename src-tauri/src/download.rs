@@ -222,6 +222,14 @@ impl DownloadManager {
     pub fn cancel_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancel)
     }
+
+    /// True while a catalog download is running.
+    pub fn is_active(&self) -> bool {
+        self.active
+            .lock()
+            .map(|active| active.is_some())
+            .unwrap_or(true)
+    }
 }
 
 /// Build the HTTP client. One stack only: `reqwest` with `rustls`.

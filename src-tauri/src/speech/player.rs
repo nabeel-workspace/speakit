@@ -201,6 +201,17 @@ impl Drop for AudioPlayer {
     }
 }
 
+/// Silent mono PCM used as the configurable pause between read sentences.
+pub fn silence_segment(duration_ms: u64) -> AudioSegment {
+    const SAMPLE_RATE: u32 = 22_050;
+    let sample_count = (u64::from(SAMPLE_RATE) * duration_ms / 1000) as usize;
+    AudioSegment {
+        sample_rate: SAMPLE_RATE,
+        channels: 1,
+        samples: vec![0.0; sample_count],
+    }
+}
+
 /// Build a short, click-free sine beep scaled by `volume` (`0.0..=1.5`).
 pub fn beep_segment(volume: f32) -> AudioSegment {
     const SAMPLE_RATE: u32 = 44_100;
@@ -275,6 +286,16 @@ mod tests {
         assert!(beep.samples.iter().any(|sample| sample.abs() > 0.05));
         assert!(beep.samples.iter().all(|sample| sample.abs() <= 0.4));
         assert_eq!(beep.samples.first().copied(), Some(0.0));
+    }
+
+    #[test]
+    fn silence_segment_has_requested_duration_and_no_sound() {
+        let pause = silence_segment(250);
+        assert_eq!(pause.sample_rate, 22_050);
+        assert_eq!(pause.channels, 1);
+        assert_eq!(pause.samples.len(), 5_512);
+        assert!(pause.samples.iter().all(|sample| *sample == 0.0));
+        assert!(silence_segment(0).samples.is_empty());
     }
 
     #[test]

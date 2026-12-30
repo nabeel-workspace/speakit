@@ -1,7 +1,7 @@
 use crate::platform::{
-    capture_selection_with, insert_text_with, sleep_fn_default, ClipboardBackend, ClipboardError,
-    InsertError, KeySimulator, MonitorArea, SelectionError, SelectionOutcome, SelectionReader,
-    TextInserter,
+    capture_selection_with, copy_text_with, insert_text_with, sleep_fn_default, ClipboardBackend,
+    ClipboardError, CursorSpot, InsertError, KeySimulator, MonitorArea, SelectionError,
+    SelectionOutcome, SelectionReader, TextInserter, AUTOSTART_FLAG,
 };
 use arboard::{Clipboard, Error as ArboardError};
 use enigo::{
@@ -28,6 +28,7 @@ const VK_LWIN: i32 = 0x5B;
 const VK_RWIN: i32 = 0x5C;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Point {
     x: i32,
     y: i32,
@@ -91,6 +92,35 @@ unsafe extern "system" {
     ) -> isize;
 }
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegOpenKeyExW(
+        hkey: *mut std::ffi::c_void,
+        sub_key: *const u16,
+        options: u32,
+        sam: u32,
+        result: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    fn RegSetValueExW(
+        hkey: *mut std::ffi::c_void,
+        value_name: *const u16,
+        reserved: u32,
+        value_type: u32,
+        data: *const u8,
+        data_len: u32,
+    ) -> i32;
+    fn RegDeleteValueW(hkey: *mut std::ffi::c_void, value_name: *const u16) -> i32;
+    fn RegCloseKey(hkey: *mut std::ffi::c_void) -> i32;
+}
+
+const HKEY_CURRENT_USER: *mut std::ffi::c_void = 0x8000_0001u32 as usize as *mut std::ffi::c_void;
+const KEY_SET_VALUE: u32 = 0x0002;
+const REG_SZ: u32 = 1;
+const ERROR_SUCCESS: i32 = 0;
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+const AUTOSTART_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const AUTOSTART_VALUE_NAME: &str = "SpeakIt";
+
 /// Open an `https` link in the user's default browser.
 ///
 /// Only `https` links are accepted; the caller also checks that the link comes
@@ -153,51 +183,128 @@ pub fn active_monitor_area() -> Option<MonitorArea> {
             return None;
         }
 
-        let empty = Rect {
+        monitor_area_from_handle(monitor)
+    }
+}
+
+unsafe fn monitor_area_from_handle(monitor: *mut std::ffi::c_void) -> Option<MonitorArea> {
+    if monitor.is_null() {
+        return None;
+    }
+    let empty = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut info = MonitorInfo {
+        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+        rc_monitor: empty,
+        rc_work: Rect {
             left: 0,
             top: 0,
             right: 0,
             bottom: 0,
-        };
-        let mut info = MonitorInfo {
-            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
-            rc_monitor: empty,
-            rc_work: Rect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            dw_flags: 0,
-        };
-        if GetMonitorInfoW(monitor, &mut info) == 0 {
-            return None;
-        }
+        },
+        dw_flags: 0,
+    };
+    if GetMonitorInfoW(monitor, &mut info) == 0 {
+        return None;
+    }
 
-        let width = (info.rc_work.right - info.rc_work.left).max(0) as u32;
-        let height = (info.rc_work.bottom - info.rc_work.top).max(0) as u32;
-        if width == 0 || height == 0 {
-            return None;
-        }
+    let width = (info.rc_work.right - info.rc_work.left).max(0) as u32;
+    let height = (info.rc_work.bottom - info.rc_work.top).max(0) as u32;
+    if width == 0 || height == 0 {
+        return None;
+    }
 
-        let mut dpi_x = 0u32;
-        let mut dpi_y = 0u32;
-        let scale_factor = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
-            == 0
-            && dpi_x > 0
-        {
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    let scale_factor =
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) == 0 && dpi_x > 0 {
             f64::from(dpi_x) / BASE_DPI
         } else {
             1.0
         };
 
-        Some(MonitorArea {
-            left: info.rc_work.left,
-            top: info.rc_work.top,
-            width,
-            height,
-            scale_factor,
+    Some(MonitorArea {
+        left: info.rc_work.left,
+        top: info.rc_work.top,
+        width,
+        height,
+        scale_factor,
+    })
+}
+
+/// Cursor position and the work area of the monitor the cursor is on.
+pub fn cursor_spot() -> Option<CursorSpot> {
+    unsafe {
+        let mut point = Point { x: 0, y: 0 };
+        if GetCursorPos(&mut point) == 0 {
+            return None;
+        }
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        let area = monitor_area_from_handle(monitor)?;
+        Some(CursorSpot {
+            x: point.x,
+            y: point.y,
+            monitor: area,
         })
+    }
+}
+
+/// Add or remove the current version of SpeakIt from the per-user Run key.
+pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
+    let subkey = wide(AUTOSTART_SUBKEY);
+    let value_name = wide(AUTOSTART_VALUE_NAME);
+    let mut key: *mut std::ffi::c_void = std::ptr::null_mut();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut key,
+        )
+    };
+    if opened != ERROR_SUCCESS {
+        return Err(format!(
+            "Could not open the Windows startup registry key (code {opened})."
+        ));
+    }
+
+    let result = if enabled {
+        let command = format!("\"{}\" {AUTOSTART_FLAG}", exe_path.display());
+        let data = wide(&command);
+        let bytes = (data.len() * std::mem::size_of::<u16>()) as u32;
+        unsafe {
+            RegSetValueExW(
+                key,
+                value_name.as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr() as *const u8,
+                bytes,
+            )
+        }
+    } else {
+        let deleted = unsafe { RegDeleteValueW(key, value_name.as_ptr()) };
+        if deleted == ERROR_FILE_NOT_FOUND {
+            ERROR_SUCCESS
+        } else {
+            deleted
+        }
+    };
+    unsafe {
+        RegCloseKey(key);
+    }
+
+    if result == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not update the Windows startup entry (code {result})."
+        ))
     }
 }
 
@@ -403,6 +510,10 @@ impl WindowsTextInserter {
 impl TextInserter for WindowsTextInserter {
     fn insert_text(&mut self, text: &str) -> Result<(), InsertError> {
         insert_text_with(&mut self.clipboard, &mut self.keys, text, sleep_fn_default)
+    }
+
+    fn copy_text(&mut self, text: &str) -> Result<(), InsertError> {
+        copy_text_with(&mut self.clipboard, text, sleep_fn_default)
     }
 }
 

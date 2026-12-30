@@ -11,6 +11,7 @@ mod platform;
 mod sentences;
 mod settings;
 mod speech;
+mod storage;
 mod voices;
 
 use std::ffi::OsStr;

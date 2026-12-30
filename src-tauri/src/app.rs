@@ -7,7 +7,7 @@ use crate::platform::{self, SelectionError, SelectionOutcome};
 use crate::sentences::{self, has_speakable_content};
 use crate::settings::{self, AppSettings};
 use crate::speech::piper::PiperEngine;
-use crate::speech::player::{beep_segment, AudioPlayer};
+use crate::speech::player::{beep_segment, silence_segment, AudioPlayer};
 use crate::speech::{EngineError, EngineSupervisor, LiveSettings, SpeechEngine, SpeechOptions};
 use std::collections::VecDeque;
 use std::error::Error;
@@ -565,8 +565,13 @@ fn run_speech_worker(
     loop {
         match rx.recv_timeout(LIVENESS_POLL_INTERVAL) {
             Ok(SpeechCmd::SpeakText { text, started_at }) => {
-                let (options, max_chars, beep) = match live.lock() {
-                    Ok(settings) => (settings.options, settings.max_chars, settings.beep),
+                let (options, max_chars, beep, sentence_pause_ms) = match live.lock() {
+                    Ok(settings) => (
+                        settings.options,
+                        settings.max_chars,
+                        settings.beep,
+                        settings.sentence_pause_ms,
+                    ),
                     Err(err) => {
                         tracing::error!(error = %err, "Live settings lock failed; using defaults");
                         (
@@ -576,6 +581,7 @@ fn run_speech_worker(
                             },
                             config::DEFAULT_MAX_CHARS,
                             config::DEFAULT_BEEP,
+                            config::DEFAULT_SENTENCE_PAUSE_MS,
                         )
                     }
                 };
@@ -587,6 +593,7 @@ fn run_speech_worker(
                     max_chars,
                     options,
                     beep,
+                    sentence_pause_ms,
                     started_at,
                 );
             }
@@ -770,6 +777,7 @@ pub(crate) fn preview_without_runtime(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stream_text(
     ctx: &SpeechContext,
     supervisor: &mut EngineSupervisor,
@@ -777,6 +785,7 @@ fn stream_text(
     max_chars: usize,
     options: SpeechOptions,
     beep: bool,
+    sentence_pause_ms: u64,
     request_start: Instant,
 ) {
     if !has_speakable_content(text) {
@@ -885,6 +894,17 @@ fn stream_text(
                         gap_ms,
                         "Enqueued next sentence"
                     );
+                }
+                if sentence_pause_ms > 0 && ctx.queue.lock().map(|q| !q.is_empty()).unwrap_or(false)
+                {
+                    if let Err(err) = ctx
+                        .player
+                        .enqueue(gen_id, silence_segment(sentence_pause_ms))
+                    {
+                        tracing::error!(error = %err, "Failed to enqueue the sentence pause");
+                        failed = true;
+                        break;
+                    }
                 }
                 sentence_index += 1;
             }
@@ -1093,10 +1113,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             settings::get_settings,
             settings::save_settings,
             settings::close_settings,
+            settings::reset_settings,
             settings::list_voices,
             settings::preview_voice,
             settings::select_voice,
             settings::open_link,
+            settings::remove_unused_files,
             download::download_voice,
             download::cancel_download,
             download::preview_sample,
@@ -1138,6 +1160,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 loaded_cfg.volume as f32,
                 loaded_cfg.max_chars,
                 loaded_cfg.beep,
+                loaded_cfg.sentence_pause_ms,
             )));
 
             let voices_dir = app_dir.join("voices");
@@ -1263,6 +1286,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 dictation_catalog,
                 python_exe: python_exe.clone(),
                 python_path: python_path.clone(),
+                default_voice_path: default_voice_path.clone(),
             });
             let hud = Hud::create(app.handle());
             app.manage(Arc::clone(&hud));
@@ -1365,10 +1389,32 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 );
             }
 
-            // Every launch is a user launch (no autostart), so open Settings:
-            // this shows the voice catalog on first install and works as the
-            // desktop and Start menu shortcut target.
-            if let Err(err) = settings::open_window(app.handle()) {
+            if loaded_cfg.autostart {
+                match std::env::current_exe() {
+                    Ok(exe_path) => {
+                        if let Err(err) = platform::set_autostart(true, &exe_path) {
+                            tracing::warn!(
+                                error = %err,
+                                "Could not refresh the Windows startup entry"
+                            );
+                            notify_user(app.handle(), "Could not update the Windows startup entry");
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "Could not resolve the executable path for autostart"
+                        );
+                        notify_user(app.handle(), "Could not update the Windows startup entry");
+                    }
+                }
+            }
+
+            // A sign-in launch stays in the tray without opening a window; a
+            // user launch (desktop shortcut, Start menu) opens Settings.
+            if platform::launched_by_autostart() {
+                tracing::info!("Started by Windows at sign-in; staying in the tray");
+            } else if let Err(err) = settings::open_window(app.handle()) {
                 tracing::error!(error = %err, "Failed to open settings window");
             }
 

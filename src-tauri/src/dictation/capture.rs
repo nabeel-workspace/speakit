@@ -4,7 +4,7 @@
 //! resampled to the 16 kHz rate Whisper expects and kept in memory only.
 //! Nothing here writes to disk, and the buffer is dropped after transcription.
 
-use rodio::microphone::{Microphone, MicrophoneBuilder};
+use rodio::microphone::{available_inputs, Input, Microphone, MicrophoneBuilder};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -50,20 +50,54 @@ struct RecordingSession {
     handle: Option<JoinHandle<Result<Vec<f32>, CaptureError>>>,
 }
 
+/// Display names of the microphone input devices available right now.
+///
+/// A failure to enumerate devices returns an empty list, which the picker
+/// shows as Default only.
+pub fn available_microphone_names() -> Vec<String> {
+    match available_inputs() {
+        Ok(inputs) => {
+            let mut names = Vec::new();
+            for input in inputs {
+                let name = input.to_string();
+                if !name.trim().is_empty()
+                    && !names
+                        .iter()
+                        .any(|existing: &String| existing.eq_ignore_ascii_case(&name))
+                {
+                    names.push(name);
+                }
+            }
+            names
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not list microphone inputs");
+            Vec::new()
+        }
+    }
+}
+
 /// Microphone recorder backed by `rodio`.
 pub struct MicrophoneRecorder {
+    device_name: Option<String>,
     session: Option<RecordingSession>,
 }
 
 impl MicrophoneRecorder {
-    pub fn new() -> Self {
-        Self { session: None }
+    pub fn new(device_name: Option<String>) -> Self {
+        let device_name = device_name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty());
+        Self {
+            device_name,
+            session: None,
+        }
     }
 }
 
 impl Default for MicrophoneRecorder {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
 
@@ -75,11 +109,12 @@ impl AudioRecorder for MicrophoneRecorder {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = Arc::clone(&stop);
+        let device_name = self.device_name.clone();
         let (open_tx, open_rx) = mpsc::channel::<Result<(), CaptureError>>();
 
         let handle = thread::Builder::new()
             .name("speakit-mic".to_string())
-            .spawn(move || match open_microphone() {
+            .spawn(move || match open_microphone(device_name.as_deref()) {
                 Ok(mic) => {
                     let _ = open_tx.send(Ok(()));
                     capture_loop(mic, &stop_thread)
@@ -142,18 +177,54 @@ impl AudioRecorder for MicrophoneRecorder {
     }
 }
 
-fn open_microphone() -> Result<Microphone, CaptureError> {
-    let builder = MicrophoneBuilder::new()
-        .default_device()
-        .map_err(|err| {
+fn selected_input(device_name: Option<&str>) -> Option<Input> {
+    let wanted = device_name?.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    match available_inputs() {
+        Ok(inputs) => {
+            let mut chosen = None;
+            for input in inputs {
+                if input.to_string().eq_ignore_ascii_case(wanted) {
+                    chosen = Some(input);
+                    break;
+                }
+            }
+            if chosen.is_none() {
+                tracing::warn!(device = %wanted, "Saved microphone not found; using the default");
+            }
+            chosen
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not list microphones; using the default");
+            None
+        }
+    }
+}
+
+fn open_microphone(device_name: Option<&str>) -> Result<Microphone, CaptureError> {
+    let selected = selected_input(device_name);
+    let builder = match selected {
+        Some(input) => match MicrophoneBuilder::new().device(input) {
+            Ok(builder) => builder,
+            Err(err) => {
+                tracing::warn!(error = %err, "Could not use the selected microphone; trying the default");
+                MicrophoneBuilder::new().default_device().map_err(|err| {
+                    tracing::warn!(error = %err, "Could not open the default microphone");
+                    CaptureError::Unavailable
+                })?
+            }
+        },
+        None => MicrophoneBuilder::new().default_device().map_err(|err| {
             tracing::warn!(error = %err, "Could not open the default microphone");
             CaptureError::Unavailable
-        })?
-        .default_config()
-        .map_err(|err| {
-            tracing::warn!(error = %err, "Could not read the default microphone configuration");
-            CaptureError::Unavailable
-        })?;
+        })?,
+    };
+    let builder = builder.default_config().map_err(|err| {
+        tracing::warn!(error = %err, "Could not read the microphone configuration");
+        CaptureError::Unavailable
+    })?;
 
     let channels = [1u16, 2].into_iter().filter_map(NonZeroU16::new);
     let rates = [TARGET_SAMPLE_RATE].into_iter().filter_map(NonZeroU32::new);

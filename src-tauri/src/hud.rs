@@ -1,12 +1,15 @@
+use crate::config::{HudPosition, DEFAULT_HUD_ENABLED, DEFAULT_HUD_POSITION};
 use crate::platform::{self, MonitorArea};
+use crate::settings::AppSettings;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::{
-    AppHandle, Emitter, EventTarget, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
+use tauri_plugin_notification::NotificationExt;
 
 pub const HUD_WINDOW_LABEL: &str = "hud";
 const HUD_WIDTH_LOGICAL: f64 = 304.0;
@@ -69,24 +72,82 @@ impl Hud {
         })
     }
 
-    /// Show the pending waveform on the active monitor immediately at hotkey press.
-    pub fn press_pending(&self) {
+    /// Current HUD visibility and position from the saved settings.
+    fn config(&self) -> HudConfig {
+        let fallback = HudConfig {
+            enabled: DEFAULT_HUD_ENABLED,
+            position: DEFAULT_HUD_POSITION,
+        };
+        let Some(settings) = self.app.try_state::<AppSettings>() else {
+            return fallback;
+        };
+        let config = match settings.config.lock() {
+            Ok(config) => HudConfig {
+                enabled: config.hud_enabled,
+                position: config.hud_position,
+            },
+            Err(_) => fallback,
+        };
+        config
+    }
+
+    fn hide_window(&self) {
+        if let Some(window) = self.window.as_ref() {
+            if let Err(err) = window.hide() {
+                tracing::warn!(error = %err, "Failed to hide HUD window");
+            }
+        }
+    }
+
+    /// Hide the pill immediately, e.g. when the indicator is turned off.
+    pub fn hide_now(&self) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
         bump_epoch(&mut state);
-        place_and_show(&mut state, self.window.as_ref(), true);
+        state.target = None;
+        self.hide_window();
+    }
+
+    fn notify_error(&self, message: &str) {
+        if let Err(err) = self
+            .app
+            .notification()
+            .builder()
+            .title("SpeakIt")
+            .body(message)
+            .show()
+        {
+            tracing::warn!(error = %err, "Failed to show tray notification");
+        }
+    }
+
+    /// Show the pending waveform on the active monitor immediately at hotkey press.
+    pub fn press_pending(&self) {
+        let config = self.config();
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        bump_epoch(&mut state);
+        if !config.enabled {
+            return;
+        }
+        place_and_show(&mut state, self.window.as_ref(), true, config.position);
         self.emit_show("pending", None, None);
     }
 
     /// Switch the visible pill to the active speaking waveform and return the
     /// epoch token used to guard the later idle transition.
     pub fn show_speaking(&self) -> u64 {
+        let config = self.config();
         let Ok(mut state) = self.state.lock() else {
             return 0;
         };
         let token = bump_epoch(&mut state);
-        place_and_show(&mut state, self.window.as_ref(), false);
+        if !config.enabled {
+            return token;
+        }
+        place_and_show(&mut state, self.window.as_ref(), false, config.position);
         self.emit("hud:speaking", ());
         token
     }
@@ -94,60 +155,83 @@ impl Hud {
     /// Show the dictation listening waveform. A press always refreshes the
     /// monitor so a read pill on another screen never wins.
     pub fn show_listening(&self) {
+        let config = self.config();
         let Ok(mut state) = self.state.lock() else {
             return;
         };
         bump_epoch(&mut state);
-        place_and_show(&mut state, self.window.as_ref(), true);
+        if !config.enabled {
+            return;
+        }
+        place_and_show(&mut state, self.window.as_ref(), true, config.position);
         self.emit_show("listening", None, None);
     }
 
     /// Show the "Transcribing…" label while the worker runs.
     pub fn show_transcribing(&self) {
+        let config = self.config();
         let Ok(mut state) = self.state.lock() else {
             return;
         };
         bump_epoch(&mut state);
-        place_and_show(&mut state, self.window.as_ref(), false);
+        if !config.enabled {
+            return;
+        }
+        place_and_show(&mut state, self.window.as_ref(), false, config.position);
         self.emit_show("transcribing", None, None);
     }
 
     /// Show a brief "Inserted" confirmation that fades by itself.
     pub fn show_inserted(&self) {
+        let config = self.config();
         let token = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             let token = bump_epoch(&mut state);
-            place_and_show(&mut state, self.window.as_ref(), false);
-            self.emit_show("inserted", None, Some(INSERTED_CONFIRM.as_millis() as u64));
+            if config.enabled {
+                place_and_show(&mut state, self.window.as_ref(), false, config.position);
+                self.emit_show("inserted", None, Some(INSERTED_CONFIRM.as_millis() as u64));
+            }
             token
         };
-        self.spawn_hide(INSERTED_CONFIRM, token);
+        if config.enabled {
+            self.spawn_hide(INSERTED_CONFIRM, token);
+        }
     }
 
     /// Show the brief stopped pulse used for presses that do not begin a read.
     pub fn show_brief_stop(&self) {
+        let config = self.config();
         let token = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             let token = bump_epoch(&mut state);
-            place_and_show(&mut state, self.window.as_ref(), false);
-            self.emit_show("stop", None, Some(BRIEF_STOP.as_millis() as u64));
+            if config.enabled {
+                place_and_show(&mut state, self.window.as_ref(), false, config.position);
+                self.emit_show("stop", None, Some(BRIEF_STOP.as_millis() as u64));
+            }
             token
         };
-        self.spawn_hide(BRIEF_STOP, token);
+        if config.enabled {
+            self.spawn_hide(BRIEF_STOP, token);
+        }
     }
 
     /// Show a message in the pill for a hotkey press that already placed the HUD.
     pub fn show_error(&self, message: &str) {
+        let config = self.config();
+        if !config.enabled {
+            self.notify_error(message);
+            return;
+        }
         let token = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             let token = bump_epoch(&mut state);
-            place_and_show(&mut state, self.window.as_ref(), false);
+            place_and_show(&mut state, self.window.as_ref(), false, config.position);
             self.emit_show(
                 "error",
                 Some(message.to_string()),
@@ -160,12 +244,17 @@ impl Hud {
 
     /// Show an error directly on the active monitor (for a press with no runtime).
     pub fn press_error(&self, message: &str) {
+        let config = self.config();
+        if !config.enabled {
+            self.notify_error(message);
+            return;
+        }
         let token = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
             let token = bump_epoch(&mut state);
-            place_and_show(&mut state, self.window.as_ref(), true);
+            place_and_show(&mut state, self.window.as_ref(), true, config.position);
             self.emit_show(
                 "error",
                 Some(message.to_string()),
@@ -192,6 +281,7 @@ impl Hud {
     /// End a read: linger for 600 ms then fade out, or show an engine error.
     /// Ignored when a newer hotkey press already owns the HUD.
     pub fn finish_reading(&self, read_epoch: u64, failure: Option<&str>) {
+        let config = self.config();
         let (token, delay) = {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -201,7 +291,13 @@ impl Hud {
             }
             let token = bump_epoch(&mut state);
             if let Some(message) = failure {
-                place_and_show(&mut state, self.window.as_ref(), false);
+                if !config.enabled {
+                    drop(state);
+                    self.hide_window();
+                    self.notify_error(message);
+                    return;
+                }
+                place_and_show(&mut state, self.window.as_ref(), false, config.position);
                 self.emit_show(
                     "error",
                     Some(message.to_string()),
@@ -209,6 +305,11 @@ impl Hud {
                 );
                 (token, ERROR_MESSAGE)
             } else {
+                if !config.enabled {
+                    drop(state);
+                    self.hide_window();
+                    return;
+                }
                 self.emit("hud:idle", ());
                 (token, FINISH_LINGER + FADE_OUT)
             }
@@ -295,8 +396,26 @@ fn bump_epoch(state: &mut HudState) -> u64 {
     state.epoch
 }
 
-fn place_and_show(state: &mut HudState, window: Option<&WebviewWindow>, refresh_monitor: bool) {
-    if refresh_monitor || state.target.is_none() {
+#[derive(Debug, Clone, Copy)]
+struct HudConfig {
+    enabled: bool,
+    position: HudPosition,
+}
+
+fn place_and_show(
+    state: &mut HudState,
+    window: Option<&WebviewWindow>,
+    refresh_monitor: bool,
+    position: HudPosition,
+) {
+    let mut cursor = None;
+    if position == HudPosition::Cursor {
+        if let Some(spot) = platform::cursor_spot() {
+            state.target = Some(spot.monitor);
+            cursor = Some((spot.x, spot.y));
+        }
+    }
+    if cursor.is_none() && (refresh_monitor || state.target.is_none()) {
         state.target = resolve_active_area(window);
     }
 
@@ -305,7 +424,7 @@ fn place_and_show(state: &mut HudState, window: Option<&WebviewWindow>, refresh_
     };
 
     if let Some(area) = state.target {
-        apply_placement(window, area);
+        apply_placement(window, area, position, cursor);
     }
     if let Err(err) = window.show() {
         tracing::warn!(error = %err, "Failed to show HUD window");
@@ -330,8 +449,13 @@ fn primary_monitor_area(window: Option<&WebviewWindow>) -> Option<MonitorArea> {
     })
 }
 
-fn apply_placement(window: &WebviewWindow, area: MonitorArea) {
-    let placement = compute_placement(area);
+fn apply_placement(
+    window: &WebviewWindow,
+    area: MonitorArea,
+    position: HudPosition,
+    cursor: Option<(i32, i32)>,
+) {
+    let placement = compute_placement(area, position, cursor);
     if let Err(err) = window.set_position(PhysicalPosition::new(placement.x, placement.y)) {
         tracing::warn!(error = %err, "Failed to position HUD window");
     }
@@ -340,7 +464,11 @@ fn apply_placement(window: &WebviewWindow, area: MonitorArea) {
     }
 }
 
-fn compute_placement(area: MonitorArea) -> Placement {
+fn compute_placement(
+    area: MonitorArea,
+    position: HudPosition,
+    cursor: Option<(i32, i32)>,
+) -> Placement {
     let scale = if area.scale_factor.is_finite() && area.scale_factor > 0.0 {
         area.scale_factor
     } else {
@@ -354,11 +482,31 @@ fn compute_placement(area: MonitorArea) -> Placement {
     let top = i64::from(area.top);
     let area_width = i64::from(area.width);
     let area_height = i64::from(area.height);
+    let bottom = top + area_height;
 
     let max_x = left + (area_width - width).max(0);
-    let x = (left + (area_width - width) / 2).clamp(left, max_x);
     let max_y = top + (area_height - height).max(0);
-    let y = (top + gap).clamp(top, max_y);
+    let centered_x = (left + (area_width - width) / 2).clamp(left, max_x);
+
+    let (x, y) = match position {
+        HudPosition::Top => (centered_x, (top + gap).clamp(top, max_y)),
+        HudPosition::Bottom => (centered_x, (bottom - height - gap).clamp(top, max_y)),
+        HudPosition::Cursor => match cursor {
+            Some((cursor_x, cursor_y)) => {
+                let x = (i64::from(cursor_x) - width / 2).clamp(left, max_x);
+                let below = i64::from(cursor_y) + gap;
+                let above = i64::from(cursor_y) - gap - height;
+                let y = if below + height <= bottom {
+                    below
+                } else {
+                    above
+                }
+                .clamp(top, max_y);
+                (x, y)
+            }
+            None => (centered_x, (top + gap).clamp(top, max_y)),
+        },
+    };
 
     Placement {
         x: x as i32,
@@ -385,7 +533,7 @@ mod tests {
     #[test]
     fn centers_on_a_100_percent_monitor() {
         assert_eq!(
-            compute_placement(area(0, 0, 1920, 1080, 1.0)),
+            compute_placement(area(0, 0, 1920, 1080, 1.0), HudPosition::Top, None),
             Placement {
                 x: 808,
                 y: 12,
@@ -398,7 +546,7 @@ mod tests {
     #[test]
     fn scales_size_and_gap_at_125_percent() {
         assert_eq!(
-            compute_placement(area(0, 0, 1536, 864, 1.25)),
+            compute_placement(area(0, 0, 1536, 864, 1.25), HudPosition::Top, None),
             Placement {
                 x: 578,
                 y: 15,
@@ -411,7 +559,7 @@ mod tests {
     #[test]
     fn handles_a_monitor_left_of_primary_with_negative_x() {
         assert_eq!(
-            compute_placement(area(-1920, 0, 1920, 1040, 1.0)),
+            compute_placement(area(-1920, 0, 1920, 1040, 1.0), HudPosition::Top, None),
             Placement {
                 x: -1112,
                 y: 12,
@@ -424,10 +572,85 @@ mod tests {
     #[test]
     fn clamps_inside_a_tiny_work_area() {
         assert_eq!(
-            compute_placement(area(100, 50, 300, 60, 1.0)),
+            compute_placement(area(100, 50, 300, 60, 1.0), HudPosition::Top, None),
             Placement {
                 x: 100,
                 y: 50,
+                width: 304,
+                height: 80,
+            }
+        );
+    }
+
+    #[test]
+    fn bottom_places_the_pill_above_the_bottom_edge() {
+        assert_eq!(
+            compute_placement(area(0, 0, 1920, 1080, 1.0), HudPosition::Bottom, None),
+            Placement {
+                x: 808,
+                y: 988,
+                width: 304,
+                height: 80,
+            }
+        );
+    }
+
+    #[test]
+    fn cursor_places_below_when_it_fits_and_clamps_x() {
+        let placement = compute_placement(
+            area(0, 0, 1920, 1080, 1.0),
+            HudPosition::Cursor,
+            Some((10, 100)),
+        );
+        assert_eq!(
+            placement,
+            Placement {
+                x: 0,
+                y: 112,
+                width: 304,
+                height: 80,
+            }
+        );
+
+        let centered = compute_placement(
+            area(0, 0, 1920, 1080, 1.0),
+            HudPosition::Cursor,
+            Some((900, 100)),
+        );
+        assert_eq!(centered.x, 748);
+        assert_eq!(centered.y, 112);
+    }
+
+    #[test]
+    fn cursor_places_above_when_there_is_no_room_below() {
+        let placement = compute_placement(
+            area(0, 0, 1920, 1080, 1.0),
+            HudPosition::Cursor,
+            Some((900, 1050)),
+        );
+        assert_eq!(
+            placement,
+            Placement {
+                x: 748,
+                y: 958,
+                width: 304,
+                height: 80,
+            }
+        );
+    }
+
+    #[test]
+    fn cursor_on_a_negative_monitor_clamps_to_that_monitor() {
+        let placement = compute_placement(
+            area(-1920, 0, 1920, 1040, 1.0),
+            HudPosition::Cursor,
+            Some((-1, 500)),
+        );
+        assert_eq!(
+            placement,
+            Placement {
+                x: -304,
+                y: 512,
                 width: 304,
                 height: 80,
             }

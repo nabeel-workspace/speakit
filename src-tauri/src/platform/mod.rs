@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Command-line flag used when Windows starts SpeakIt at sign-in.
+pub const AUTOSTART_FLAG: &str = "--autostart";
+
 const MAX_CLIPBOARD_RETRIES: usize = 3;
 const CLIPBOARD_RETRY_GAP: Duration = Duration::from_millis(50);
 const MODIFIER_RELEASE_TIMEOUT: Duration = Duration::from_millis(300);
@@ -25,6 +28,14 @@ pub struct MonitorArea {
     pub scale_factor: f64,
 }
 
+/// Cursor position in physical screen coordinates plus its monitor work area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CursorSpot {
+    pub x: i32,
+    pub y: i32,
+    pub monitor: MonitorArea,
+}
+
 /// Work area and scale of the monitor holding the foreground window.
 ///
 /// Falls back to the cursor monitor and then the primary monitor if there is
@@ -37,6 +48,36 @@ pub fn active_monitor_area() -> Option<MonitorArea> {
     #[cfg(not(target_os = "windows"))]
     {
         None
+    }
+}
+
+/// Current cursor position and the work area of the monitor it is on.
+pub fn cursor_spot() -> Option<CursorSpot> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::cursor_spot()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// True when this process was launched by the Windows startup entry.
+pub fn launched_by_autostart() -> bool {
+    std::env::args().any(|arg| arg == AUTOSTART_FLAG)
+}
+
+/// Add or remove the per-user Windows startup entry for the current executable.
+pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::set_autostart(enabled, exe_path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (enabled, exe_path);
+        Err("Starting with Windows is only supported on Windows in v1".to_string())
     }
 }
 
@@ -141,9 +182,11 @@ pub enum InsertError {
     InsertFailed(String),
 }
 
-/// Platform-agnostic interface for pasting dictation text at the cursor.
+/// Platform-agnostic interface for pasting dictation text at the cursor or
+/// putting it on the clipboard.
 pub trait TextInserter {
     fn insert_text(&mut self, text: &str) -> Result<(), InsertError>;
+    fn copy_text(&mut self, text: &str) -> Result<(), InsertError>;
 }
 
 /// Create the platform `TextInserter` implementation.
@@ -343,6 +386,23 @@ where
     }
 
     paste_result.map_err(InsertError::InsertFailed)
+}
+
+/// Put `text` on the clipboard without pasting or restoring anything.
+///
+/// Used by the clipboard-only dictation output. Empty text is a no-op.
+pub fn copy_text_with<C, S>(clipboard: &mut C, text: &str, mut sleep: S) -> Result<(), InsertError>
+where
+    C: ClipboardBackend,
+    S: FnMut(Duration),
+{
+    if text.is_empty() {
+        return Ok(());
+    }
+    retry_clipboard_op(|| clipboard.set_text(text), &mut sleep).map_err(|err| match err {
+        ClipboardError::Busy(_) => InsertError::ClipboardBusy,
+        ClipboardError::Other(message) => InsertError::InsertFailed(message),
+    })
 }
 
 fn poll_for_selection<C, S>(
@@ -675,6 +735,79 @@ mod tests {
         assert_eq!(res, Ok(()));
         assert!(!keys.waited_for_release);
         assert!(!keys.pasted);
+        assert!(cb.inner.borrow().set_history.is_empty());
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some("keep me"));
+    }
+
+    #[test]
+    fn copy_text_leaves_the_transcript_on_the_clipboard_without_restoring() {
+        let mut cb = FakeClipboard::new(Some("old clipboard"));
+        let mut slept = Vec::new();
+
+        let res = copy_text_with(&mut cb, "Dictated words.", |delay| slept.push(delay));
+
+        assert_eq!(res, Ok(()));
+        assert!(slept.is_empty());
+        assert_eq!(
+            cb.inner.borrow().set_history,
+            vec!["Dictated words.".to_string()]
+        );
+        assert_eq!(
+            cb.inner.borrow().current.as_deref(),
+            Some("Dictated words.")
+        );
+    }
+
+    #[test]
+    fn copy_text_retries_when_the_clipboard_is_busy_then_succeeds() {
+        let mut cb = FakeClipboard::new(Some("old clipboard"));
+        {
+            let mut state = cb.inner.borrow_mut();
+            for i in 0..2 {
+                state
+                    .set_failures
+                    .push_back(ClipboardError::Busy(format!("locked {i}")));
+            }
+        }
+        let mut slept = Vec::new();
+
+        let res = copy_text_with(&mut cb, "Copied.", |delay| slept.push(delay));
+
+        assert_eq!(res, Ok(()));
+        assert_eq!(slept.len(), 2);
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some("Copied."));
+    }
+
+    #[test]
+    fn copy_text_maps_busy_and_other_errors_and_skips_empty_text() {
+        let mut cb = FakeClipboard::new(Some("keep me"));
+        {
+            let mut state = cb.inner.borrow_mut();
+            for i in 0..4 {
+                state
+                    .set_failures
+                    .push_back(ClipboardError::Busy(format!("locked {i}")));
+            }
+        }
+        assert_eq!(
+            copy_text_with(&mut cb, "Never copied.", |_| {}),
+            Err(InsertError::ClipboardBusy)
+        );
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some("keep me"));
+
+        let mut cb = FakeClipboard::new(Some("keep me"));
+        cb.inner
+            .borrow_mut()
+            .set_failures
+            .push_back(ClipboardError::Other("denied".to_string()));
+        assert_eq!(
+            copy_text_with(&mut cb, "Never copied.", |_| {}),
+            Err(InsertError::InsertFailed("denied".to_string()))
+        );
+        assert_eq!(cb.inner.borrow().current.as_deref(), Some("keep me"));
+
+        let mut cb = FakeClipboard::new(Some("keep me"));
+        assert_eq!(copy_text_with(&mut cb, "", |_| {}), Ok(()));
         assert!(cb.inner.borrow().set_history.is_empty());
         assert_eq!(cb.inner.borrow().current.as_deref(), Some("keep me"));
     }

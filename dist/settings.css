@@ -524,6 +524,37 @@ body {
   cursor: pointer;
 }
 
+.spaced-row {
+  margin-top: 10px;
+}
+
+.panel-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.confirm-row {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--muted);
+}
+
+.confirm-text {
+  flex: 1 1 220px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;
@@ -574,6 +605,25 @@ input[type="number"] {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.select {
+  width: 100%;
+  max-width: 360px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+}
+
+.select:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 input[type="number"]:focus-visible {
@@ -707,6 +757,33 @@ input[type="number"][aria-invalid="true"]:focus-visible {
 .btn-primary:hover {
   background: var(--primary);
   opacity: 0.9;
+}
+
+.btn-danger {
+  border-color: var(--destructive);
+  color: var(--destructive);
+}
+
+.btn-danger:hover {
+  background: var(--muted);
+  border-color: var(--destructive);
+  color: var(--destructive);
+}
+
+.btn-destructive {
+  border-color: var(--destructive);
+  background: var(--destructive);
+  color: #ffffff;
+}
+
+.btn-destructive:hover {
+  border-color: var(--destructive);
+  background: var(--destructive);
+  opacity: 0.9;
+}
+
+:root[data-theme="dark"] .btn-destructive {
+  color: #09090b;
 }
 
 /* Voice list */
@@ -1017,6 +1094,10 @@ input[type="number"][aria-invalid="true"]:focus-visible {
   background: linear-gradient(90deg, #d4d4d8 0 50%, #52525b 50% 100%);
 }
 
+.hud-position-group {
+  margin-top: 14px;
+}
+
 .theme-swatch-system::after {
   background: linear-gradient(90deg, #e4e4e7 0 50%, #27272a 50% 100%);
 }
@@ -1204,6 +1285,14 @@ input[type="number"][aria-invalid="true"]:focus-visible {
 .paths dd {
   margin: 0;
   color: var(--foreground);
+}
+
+.storage-summary {
+  margin: 4px 0 0;
+}
+
+.storage-summary dd {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Status */

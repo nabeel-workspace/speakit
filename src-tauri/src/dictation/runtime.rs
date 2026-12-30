@@ -1,11 +1,14 @@
-//! Hold-to-talk orchestration: press opens the microphone and shows the
-//! listening HUD, release stops capture and hands the audio to a dedicated
-//! worker thread, and the worker transcribes and inserts the text at the
-//! active cursor.
+//! Dictation orchestration: hold or toggle the hotkey to record, the worker
+//! transcribes locally, and the text is pasted at the cursor or put on the
+//! clipboard.
 //!
 //! Only lengths, sample counts and durations are logged; the transcript and
 //! audio never leave memory.
 
+use crate::config::{
+    DictationMode, DictationOutput, DEFAULT_DICTATION_MODE, DEFAULT_DICTATION_OUTPUT,
+    DEFAULT_DICTATION_SOUND_CUE, DEFAULT_DICTATION_TRAILING_SPACE,
+};
 use crate::dictation::capture::{
     has_speech, AudioRecorder, CaptureError, MicrophoneRecorder, TARGET_SAMPLE_RATE,
 };
@@ -13,6 +16,7 @@ use crate::dictation::engine::{TranscriptionEngine, WhisperEngine};
 use crate::hud::Hud;
 use crate::platform::{self, InsertError, TextInserter};
 use crate::settings::AppSettings;
+use crate::speech::player::{beep_segment, AudioPlayer};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -27,11 +31,14 @@ pub const NO_SPEECH_MESSAGE: &str = "No speech detected";
 pub const DICTATION_FAILED_MESSAGE: &str = "Dictation failed";
 pub const CLIPBOARD_BUSY_MESSAGE: &str = "Clipboard busy";
 pub const INSERT_FAILED_MESSAGE: &str = "Insert failed";
+pub const COPY_FAILED_MESSAGE: &str = "Copy failed";
 
 enum DictationCmd {
     Transcribe {
         model_path: PathBuf,
         samples: Vec<f32>,
+        trailing_space: bool,
+        output: DictationOutput,
     },
     Shutdown,
 }
@@ -43,10 +50,41 @@ enum Phase {
     Transcribing,
 }
 
+struct DictationSettings {
+    mode: DictationMode,
+    microphone: String,
+    sound_cue: bool,
+    trailing_space: bool,
+    output: DictationOutput,
+    volume: f32,
+}
+
+impl Default for DictationSettings {
+    fn default() -> Self {
+        Self {
+            mode: DEFAULT_DICTATION_MODE,
+            microphone: String::new(),
+            sound_cue: DEFAULT_DICTATION_SOUND_CUE,
+            trailing_space: DEFAULT_DICTATION_TRAILING_SPACE,
+            output: DEFAULT_DICTATION_OUTPUT,
+            volume: 1.0,
+        }
+    }
+}
+
+struct ActiveOptions {
+    mode: DictationMode,
+    model_path: PathBuf,
+    sound_cue: bool,
+    trailing_space: bool,
+    output: DictationOutput,
+    volume: f32,
+}
+
 struct RuntimeState {
     phase: Phase,
     recorder: Option<Box<dyn AudioRecorder>>,
-    model_path: Option<PathBuf>,
+    active: Option<ActiveOptions>,
 }
 
 /// Hold-to-talk controller shared by the dictation hotkey and the worker.
@@ -66,7 +104,7 @@ impl DictationRuntime {
         let state = Arc::new(Mutex::new(RuntimeState {
             phase: Phase::Idle,
             recorder: None,
-            model_path: None,
+            active: None,
         }));
         let worker_hud = Arc::clone(&hud);
         let worker_state = Arc::clone(&state);
@@ -84,15 +122,31 @@ impl DictationRuntime {
         })
     }
 
-    /// Hotkey pressed: start recording unless a dictation is already running.
+    /// Hotkey pressed: start recording, or stop it in toggle mode.
     pub fn handle_pressed(&self) {
+        let settings = current_settings(&self.app);
         let Ok(mut state) = self.state.lock() else {
             tracing::error!("Dictation state is unavailable");
             return;
         };
-        if state.phase != Phase::Idle {
-            tracing::info!(phase = ?state.phase, "Ignoring dictation hotkey while busy");
-            return;
+        match state.phase {
+            Phase::Recording => {
+                let mode = state
+                    .active
+                    .as_ref()
+                    .map_or(settings.mode, |active| active.mode);
+                if mode == DictationMode::Toggle {
+                    self.stop_recording(&mut state);
+                } else {
+                    tracing::info!(phase = ?state.phase, "Ignoring dictation hotkey while busy");
+                }
+                return;
+            }
+            Phase::Transcribing => {
+                tracing::info!(phase = ?state.phase, "Ignoring dictation hotkey while busy");
+                return;
+            }
+            Phase::Idle => {}
         }
 
         let Some(model_path) = resolve_model_path(&self.app) else {
@@ -101,7 +155,7 @@ impl DictationRuntime {
             return;
         };
 
-        let mut recorder = Box::new(MicrophoneRecorder::new());
+        let mut recorder = Box::new(MicrophoneRecorder::new(Some(settings.microphone.clone())));
         if let Err(err) = recorder.start() {
             tracing::error!(?err, "Could not start microphone capture");
             self.hud.press_error(MICROPHONE_MESSAGE);
@@ -110,11 +164,22 @@ impl DictationRuntime {
 
         state.phase = Phase::Recording;
         state.recorder = Some(recorder);
-        state.model_path = Some(model_path);
+        state.active = Some(ActiveOptions {
+            mode: settings.mode,
+            model_path,
+            sound_cue: settings.sound_cue,
+            trailing_space: settings.trailing_space,
+            output: settings.output,
+            volume: settings.volume,
+        });
         self.hud.show_listening();
+        if settings.sound_cue {
+            play_cue(settings.volume);
+        }
     }
 
-    /// Hotkey released: stop recording and hand the audio to the worker.
+    /// Hotkey released: stop recording in hold mode and hand the audio to the
+    /// worker. Releases are ignored in toggle mode.
     pub fn handle_released(&self) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -122,13 +187,29 @@ impl DictationRuntime {
         if state.phase != Phase::Recording {
             return;
         }
+        let mode = state
+            .active
+            .as_ref()
+            .map_or(DictationMode::Hold, |active| active.mode);
+        if mode == DictationMode::Toggle {
+            return;
+        }
+        self.stop_recording(&mut state);
+    }
 
-        let model_path = state.model_path.take();
+    fn stop_recording(&self, state: &mut RuntimeState) {
+        let active = state.active.take();
         let mut recorder = state.recorder.take();
         let stop_result = match recorder.take() {
             Some(mut rec) => rec.stop(),
             None => Err(CaptureError::State),
         };
+
+        if let Some(active) = active.as_ref() {
+            if active.sound_cue {
+                play_cue(active.volume);
+            }
+        }
 
         let samples = match stop_result {
             Ok(samples) => samples,
@@ -152,7 +233,7 @@ impl DictationRuntime {
             return;
         }
 
-        let Some(model_path) = model_path else {
+        let Some(active) = active else {
             state.phase = Phase::Idle;
             self.hud.show_error(DICTATION_FAILED_MESSAGE);
             return;
@@ -169,8 +250,10 @@ impl DictationRuntime {
         if self
             .tx
             .send(DictationCmd::Transcribe {
-                model_path,
+                model_path: active.model_path,
                 samples,
+                trailing_space: active.trailing_space,
+                output: active.output,
             })
             .is_err()
         {
@@ -187,7 +270,7 @@ impl DictationRuntime {
                 recorder.cancel();
             }
             state.phase = Phase::Idle;
-            state.model_path = None;
+            state.active = None;
         }
         let _ = self.tx.send(DictationCmd::Shutdown);
         if let Some(handle) = self.worker.take() {
@@ -210,6 +293,43 @@ fn resolve_model_path(app: &AppHandle) -> Option<PathBuf> {
         .installed_model_path(&config.dictation_model, &settings.models_dir)
 }
 
+fn current_settings(app: &AppHandle) -> DictationSettings {
+    let Some(settings) = app.try_state::<AppSettings>() else {
+        return DictationSettings::default();
+    };
+    let Ok(config) = settings.config.lock() else {
+        return DictationSettings::default();
+    };
+    DictationSettings {
+        mode: config.dictation_mode,
+        microphone: config.dictation_microphone.clone(),
+        sound_cue: config.dictation_sound_cue,
+        trailing_space: config.dictation_trailing_space,
+        output: config.dictation_output,
+        volume: config.volume as f32,
+    }
+}
+
+fn play_cue(volume: f32) {
+    let spawned = thread::Builder::new()
+        .name("speakit-dictation-cue".to_string())
+        .spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let player = AudioPlayer::new()?;
+                let generation = player.begin_session();
+                player.enqueue(generation, beep_segment(volume))?;
+                player.wait_until_finished(generation);
+                Ok(())
+            })();
+            if let Err(err) = result {
+                tracing::warn!(error = %err, "Dictation sound cue skipped");
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(error = %err, "Failed to spawn dictation cue thread");
+    }
+}
+
 fn run_worker(hud: Arc<Hud>, state: Arc<Mutex<RuntimeState>>, rx: Receiver<DictationCmd>) {
     let mut engine = WhisperEngine::new();
     let mut inserter: Option<Box<dyn TextInserter>> = match platform::create_text_inserter() {
@@ -225,11 +345,18 @@ fn run_worker(hud: Arc<Hud>, state: Arc<Mutex<RuntimeState>>, rx: Receiver<Dicta
             DictationCmd::Transcribe {
                 model_path,
                 samples,
+                trailing_space,
+                output,
             } => {
                 let result = match inserter.as_mut() {
-                    Some(inserter) => {
-                        transcribe_and_insert(&mut engine, inserter.as_mut(), &model_path, &samples)
-                    }
+                    Some(inserter) => transcribe_and_insert(
+                        &mut engine,
+                        inserter.as_mut(),
+                        &model_path,
+                        &samples,
+                        trailing_space,
+                        output,
+                    ),
                     None => DictationResult::InsertFailed("text inserter unavailable".to_string()),
                 };
                 finalize(&hud, &state, result);
@@ -239,7 +366,7 @@ fn run_worker(hud: Arc<Hud>, state: Arc<Mutex<RuntimeState>>, rx: Receiver<Dicta
     }
 }
 
-/// Outcome of transcribing one clip and inserting it at the cursor.
+/// Outcome of transcribing one clip and inserting or copying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DictationResult {
     Inserted { text_len: usize },
@@ -247,16 +374,19 @@ pub enum DictationResult {
     Failed(String),
     ClipboardBusy,
     InsertFailed(String),
+    CopyFailed(String),
 }
 
-/// Transcribe `samples` with `engine` and paste the normalized text with
-/// `inserter`. Failures never touch the clipboard or the target app because
-/// `insert_text` is only called for a non-empty transcript.
+/// Transcribe `samples` with `engine` and paste or copy the normalized text
+/// with `inserter`. Failures never touch the clipboard or the target app
+/// because the output call is only made for a non-empty transcript.
 pub fn transcribe_and_insert(
     engine: &mut dyn TranscriptionEngine,
     inserter: &mut dyn TextInserter,
     model_path: &Path,
     samples: &[f32],
+    trailing_space: bool,
+    output: DictationOutput,
 ) -> DictationResult {
     let started = Instant::now();
     let raw = match engine.transcribe(model_path, samples) {
@@ -267,21 +397,32 @@ pub fn transcribe_and_insert(
         }
     };
 
-    let Some(text) = normalize_transcript(&raw) else {
+    let Some(mut text) = normalize_transcript(&raw) else {
         tracing::info!("Dictation produced no text");
         return DictationResult::NoSpeech;
     };
+    if trailing_space {
+        text.push(' ');
+    }
     let text_len = text.chars().count();
     let transcribe_ms = started.elapsed().as_millis() as u64;
     let insert_started = Instant::now();
+    let copy_only = output == DictationOutput::Clipboard;
 
-    match inserter.insert_text(&text) {
+    let result = if copy_only {
+        inserter.copy_text(&text)
+    } else {
+        inserter.insert_text(&text)
+    };
+
+    match result {
         Ok(()) => {
             tracing::info!(
                 text_len,
                 transcribe_ms,
+                output = output.as_str(),
                 insert_ms = insert_started.elapsed().as_millis() as u64,
-                "Dictation inserted"
+                "Dictation delivered"
             );
             DictationResult::Inserted { text_len }
         }
@@ -289,18 +430,29 @@ pub fn transcribe_and_insert(
             tracing::warn!(
                 text_len,
                 transcribe_ms,
-                "Dictation insert skipped: clipboard busy"
+                output = output.as_str(),
+                "Dictation skipped: clipboard busy"
             );
             DictationResult::ClipboardBusy
         }
         Err(InsertError::InsertFailed(err)) => {
-            tracing::error!(
-                text_len,
-                transcribe_ms,
-                error = %err,
-                "Dictation insert failed"
-            );
-            DictationResult::InsertFailed(err)
+            if copy_only {
+                tracing::error!(
+                    text_len,
+                    transcribe_ms,
+                    error = %err,
+                    "Dictation copy failed"
+                );
+                DictationResult::CopyFailed(err)
+            } else {
+                tracing::error!(
+                    text_len,
+                    transcribe_ms,
+                    error = %err,
+                    "Dictation insert failed"
+                );
+                DictationResult::InsertFailed(err)
+            }
         }
     }
 }
@@ -328,9 +480,10 @@ fn finalize(hud: &Hud, state: &Arc<Mutex<RuntimeState>>, result: DictationResult
         DictationResult::Failed(_) => hud.show_error(DICTATION_FAILED_MESSAGE),
         DictationResult::ClipboardBusy => hud.show_error(CLIPBOARD_BUSY_MESSAGE),
         DictationResult::InsertFailed(_) => hud.show_error(INSERT_FAILED_MESSAGE),
+        DictationResult::CopyFailed(_) => hud.show_error(COPY_FAILED_MESSAGE),
     }
     guard.phase = Phase::Idle;
-    guard.model_path = None;
+    guard.active = None;
 }
 
 #[cfg(test)]
@@ -366,6 +519,7 @@ mod tests {
     struct FakeInserter {
         result: Result<(), InsertError>,
         inserted: Vec<String>,
+        copied: Vec<String>,
     }
 
     impl FakeInserter {
@@ -373,6 +527,7 @@ mod tests {
             Self {
                 result,
                 inserted: Vec::new(),
+                copied: Vec::new(),
             }
         }
     }
@@ -380,6 +535,11 @@ mod tests {
     impl TextInserter for FakeInserter {
         fn insert_text(&mut self, text: &str) -> Result<(), InsertError> {
             self.inserted.push(text.to_string());
+            self.result.clone()
+        }
+
+        fn copy_text(&mut self, text: &str) -> Result<(), InsertError> {
+            self.copied.push(text.to_string());
             self.result.clone()
         }
     }
@@ -393,11 +553,68 @@ mod tests {
         let mut engine = FakeEngine::returning(Ok("  Hello dictated world.\n"));
         let mut inserter = FakeInserter::new(Ok(()));
 
-        let result = transcribe_and_insert(&mut engine, &mut inserter, &model(), &[0.1; 16_000]);
+        let result = transcribe_and_insert(
+            &mut engine,
+            &mut inserter,
+            &model(),
+            &[0.1; 16_000],
+            false,
+            DictationOutput::Paste,
+        );
 
         assert_eq!(result, DictationResult::Inserted { text_len: 21 });
         assert_eq!(inserter.inserted, vec!["Hello dictated world."]);
+        assert!(inserter.copied.is_empty());
         assert_eq!(engine.calls, 1);
+    }
+
+    #[test]
+    fn adds_one_trailing_space_for_paste_and_clipboard_output() {
+        let mut engine = FakeEngine::returning(Ok("  Hello there.\n"));
+
+        let mut pasted = FakeInserter::new(Ok(()));
+        let result = transcribe_and_insert(
+            &mut engine,
+            &mut pasted,
+            &model(),
+            &[0.1; 16_000],
+            true,
+            DictationOutput::Paste,
+        );
+        assert_eq!(result, DictationResult::Inserted { text_len: 13 });
+        assert_eq!(pasted.inserted, vec!["Hello there. "]);
+
+        let mut copied = FakeInserter::new(Ok(()));
+        let result = transcribe_and_insert(
+            &mut engine,
+            &mut copied,
+            &model(),
+            &[0.1; 16_000],
+            true,
+            DictationOutput::Clipboard,
+        );
+        assert_eq!(result, DictationResult::Inserted { text_len: 13 });
+        assert_eq!(copied.copied, vec!["Hello there. "]);
+        assert!(copied.inserted.is_empty());
+    }
+
+    #[test]
+    fn clipboard_output_copies_without_pasting() {
+        let mut engine = FakeEngine::returning(Ok("Clipboard words."));
+        let mut inserter = FakeInserter::new(Ok(()));
+
+        let result = transcribe_and_insert(
+            &mut engine,
+            &mut inserter,
+            &model(),
+            &[0.1; 16_000],
+            false,
+            DictationOutput::Clipboard,
+        );
+
+        assert_eq!(result, DictationResult::Inserted { text_len: 16 });
+        assert_eq!(inserter.copied, vec!["Clipboard words."]);
+        assert!(inserter.inserted.is_empty());
     }
 
     #[test]
@@ -406,11 +623,18 @@ mod tests {
             let mut engine = FakeEngine::returning(Ok(raw));
             let mut inserter = FakeInserter::new(Ok(()));
 
-            let result =
-                transcribe_and_insert(&mut engine, &mut inserter, &model(), &[0.1; 16_000]);
+            let result = transcribe_and_insert(
+                &mut engine,
+                &mut inserter,
+                &model(),
+                &[0.1; 16_000],
+                true,
+                DictationOutput::Paste,
+            );
 
             assert_eq!(result, DictationResult::NoSpeech, "raw: {raw:?}");
             assert!(inserter.inserted.is_empty(), "raw: {raw:?}");
+            assert!(inserter.copied.is_empty(), "raw: {raw:?}");
         }
     }
 
@@ -420,10 +644,18 @@ mod tests {
             FakeEngine::returning(Err(TranscriptionError::Inference("boom".to_string())));
         let mut inserter = FakeInserter::new(Ok(()));
 
-        let result = transcribe_and_insert(&mut engine, &mut inserter, &model(), &[0.1; 16_000]);
+        let result = transcribe_and_insert(
+            &mut engine,
+            &mut inserter,
+            &model(),
+            &[0.1; 16_000],
+            false,
+            DictationOutput::Paste,
+        );
 
         assert!(matches!(result, DictationResult::Failed(_)));
         assert!(inserter.inserted.is_empty());
+        assert!(inserter.copied.is_empty());
     }
 
     #[test]
@@ -431,7 +663,14 @@ mod tests {
         let mut engine = FakeEngine::returning(Ok("Some words."));
         let mut busy = FakeInserter::new(Err(InsertError::ClipboardBusy));
         assert_eq!(
-            transcribe_and_insert(&mut engine, &mut busy, &model(), &[0.1; 16_000]),
+            transcribe_and_insert(
+                &mut engine,
+                &mut busy,
+                &model(),
+                &[0.1; 16_000],
+                false,
+                DictationOutput::Paste
+            ),
             DictationResult::ClipboardBusy
         );
 
@@ -439,8 +678,31 @@ mod tests {
         let mut failing =
             FakeInserter::new(Err(InsertError::InsertFailed("paste denied".to_string())));
         assert_eq!(
-            transcribe_and_insert(&mut engine, &mut failing, &model(), &[0.1; 16_000]),
+            transcribe_and_insert(
+                &mut engine,
+                &mut failing,
+                &model(),
+                &[0.1; 16_000],
+                false,
+                DictationOutput::Paste
+            ),
             DictationResult::InsertFailed("paste denied".to_string())
+        );
+
+        let mut engine = FakeEngine::returning(Ok("Some words."));
+        let mut copy_failing = FakeInserter::new(Err(InsertError::InsertFailed(
+            "clipboard denied".to_string(),
+        )));
+        assert_eq!(
+            transcribe_and_insert(
+                &mut engine,
+                &mut copy_failing,
+                &model(),
+                &[0.1; 16_000],
+                false,
+                DictationOutput::Clipboard
+            ),
+            DictationResult::CopyFailed("clipboard denied".to_string())
         );
     }
 }

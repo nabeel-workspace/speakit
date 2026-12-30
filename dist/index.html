@@ -36,7 +36,7 @@
             <h1>SpeakIt</h1>
             <span id="app-version" class="version"></span>
           </div>
-          <p>Select text to hear it, or hold a key to dictate.</p>
+          <p>Select text to hear it, or use a hotkey to dictate.</p>
         </div>
         <span
           class="offline"
@@ -101,7 +101,7 @@
               <div class="view-head">
                 <div>
                   <h2 id="general-heading">General</h2>
-                  <p>Keyboard shortcuts for reading and dictation.</p>
+                  <p>Keyboard shortcuts, startup and defaults.</p>
                 </div>
                 <span class="tag">Global</span>
               </div>
@@ -127,7 +127,7 @@
 
                   <section class="panel" aria-labelledby="dictation-hotkey-heading">
                     <h3 class="panel-title" id="dictation-hotkey-heading">
-                      Hold-to-talk hotkey
+                      Dictation hotkey
                     </h3>
                     <div class="hotkey-row">
                       <output
@@ -140,11 +140,47 @@
                     </div>
                     <p id="dictation-hotkey-hint" class="hint">
                       Click Record, then press a combination with at least one modifier. Esc
-                      cancels. Hold it while you speak.
+                      cancels. Hold or tap it according to the dictation mode.
                     </p>
                   </section>
                 </div>
               </div>
+
+              <section class="panel" aria-labelledby="startup-heading">
+                <h3 class="panel-title" id="startup-heading">Startup</h3>
+                <label class="check-row" for="autostart">
+                  <input type="checkbox" id="autostart" />
+                  <span>Start SpeakIt when I sign in to Windows</span>
+                </label>
+                <p class="hint">
+                  Starts quietly in the tray without opening Settings. Uses your Windows
+                  account's startup apps; no administrator rights are needed.
+                </p>
+              </section>
+
+              <section class="panel" aria-labelledby="reset-heading">
+                <h3 class="panel-title" id="reset-heading">Reset</h3>
+                <p class="hint panel-intro">
+                  Restore every setting to its default. Installed voices and models stay on
+                  your PC.
+                </p>
+                <div class="panel-action-row">
+                  <button type="button" id="reset-btn" class="btn btn-danger">
+                    Reset settings to defaults…
+                  </button>
+                  <div id="reset-confirm" class="confirm-row" hidden>
+                    <span class="confirm-text">
+                      Reset all settings and remove the startup entry?
+                    </span>
+                    <button type="button" id="reset-cancel-btn" class="btn btn-small">
+                      Cancel
+                    </button>
+                    <button type="button" id="reset-confirm-btn" class="btn btn-small btn-destructive">
+                      Reset settings
+                    </button>
+                  </div>
+                </div>
+              </section>
             </section>
 
             <section class="view" id="view-reading" aria-labelledby="reading-heading" hidden>
@@ -211,6 +247,22 @@
                   <div class="scale" aria-hidden="true"><span>0%</span><span>150%</span></div>
                 </div>
 
+                <div class="field">
+                  <div class="field-head">
+                    <label for="sentence-pause">Pause between sentences</label>
+                    <output id="sentence-pause-value" for="sentence-pause">0 ms</output>
+                  </div>
+                  <input
+                    type="range"
+                    id="sentence-pause"
+                    min="0"
+                    max="500"
+                    step="1"
+                    value="0"
+                  />
+                  <div class="scale" aria-hidden="true"><span>0 ms</span><span>500 ms</span></div>
+                </div>
+
                 <div class="field field-inline">
                   <div class="field-label">
                     <label for="max-chars">Max characters</label>
@@ -261,6 +313,77 @@
               <div id="dictation-hotkey-slot" class="hotkey-slot"></div>
 
               <section class="panel">
+                <h3 class="panel-title">Controls</h3>
+
+                <fieldset class="theme-group">
+                  <legend class="panel-title">Recording</legend>
+                  <p class="hint">Choose how the dictation hotkey starts and stops recording.</p>
+                  <div class="theme-options">
+                    <label class="theme-option">
+                      <input type="radio" name="dictation-mode" value="hold" checked />
+                      <span class="theme-text">
+                        <strong>Hold to talk</strong>
+                        <span class="hint">Hold the hotkey while you speak; release to transcribe.</span>
+                      </span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="dictation-mode" value="toggle" />
+                      <span class="theme-text">
+                        <strong>Press to start &amp; stop</strong>
+                        <span class="hint">Press once to start recording, then press again to stop.</span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+
+                <div class="field">
+                  <div class="field-head">
+                    <label for="dictation-microphone">Microphone</label>
+                  </div>
+                  <select id="dictation-microphone" class="select"></select>
+                  <p class="hint">
+                    Default follows the Windows default input device. If a saved microphone is
+                    unplugged, recording falls back to the default.
+                  </p>
+                </div>
+
+                <div class="divider" role="presentation"></div>
+
+                <label class="check-row" for="dictation-sound-cue">
+                  <input type="checkbox" id="dictation-sound-cue" checked />
+                  <span>Play a sound when recording starts and stops</span>
+                </label>
+
+                <label class="check-row spaced-row" for="dictation-trailing-space">
+                  <input type="checkbox" id="dictation-trailing-space" />
+                  <span>Add a space after each dictation</span>
+                </label>
+
+                <div class="divider" role="presentation"></div>
+
+                <fieldset class="theme-group">
+                  <legend class="panel-title">Output</legend>
+                  <p class="hint">Choose what happens to the transcribed text.</p>
+                  <div class="theme-options">
+                    <label class="theme-option">
+                      <input type="radio" name="dictation-output" value="paste" checked />
+                      <span class="theme-text">
+                        <strong>Paste at cursor</strong>
+                        <span class="hint">Paste into the active app and restore your clipboard.</span>
+                      </span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="dictation-output" value="clipboard" />
+                      <span class="theme-text">
+                        <strong>Copy to clipboard only</strong>
+                        <span class="hint">Leave the text on the clipboard without pasting.</span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+              </section>
+
+              <section class="panel">
                 <div class="panel-heading-row">
                   <div>
                     <h3 class="panel-title">Models</h3>
@@ -281,9 +404,9 @@
                 <h3 class="panel-title">How dictation works</h3>
                 <ol class="steps">
                   <li>Put the cursor where the text should go.</li>
-                  <li>Hold your dictation hotkey and speak.</li>
-                  <li>Release the hotkey. The text is pasted at the cursor and your clipboard
-                    is put back.</li>
+                  <li id="dictation-step-start">Hold your dictation hotkey and speak.</li>
+                  <li id="dictation-step-stop">Release the hotkey. The text is pasted at the
+                    cursor and your clipboard is put back.</li>
                 </ol>
                 <p class="hint">
                   The first dictation after launch loads the model into memory; later
@@ -335,6 +458,45 @@
                   </div>
                 </fieldset>
               </section>
+
+              <section class="panel" aria-labelledby="hud-heading">
+                <h3 class="panel-title" id="hud-heading">Floating indicator</h3>
+                <label class="check-row" for="hud-enabled">
+                  <input type="checkbox" id="hud-enabled" checked />
+                  <span>Show the floating indicator while reading and dictating</span>
+                </label>
+                <p class="hint">
+                  The small pill shows reading, listening and transcribed states. When it is
+                  off, errors still appear as Windows notifications.
+                </p>
+
+                <fieldset class="theme-group hud-position-group">
+                  <legend class="panel-title">Position</legend>
+                  <div class="theme-options">
+                    <label class="theme-option">
+                      <input type="radio" name="hud-position" value="top" checked />
+                      <span class="theme-text">
+                        <strong>Top centre</strong>
+                        <span class="hint">Centred at the top of the active monitor.</span>
+                      </span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="hud-position" value="cursor" />
+                      <span class="theme-text">
+                        <strong>Near cursor</strong>
+                        <span class="hint">Just below the pointer, or above it near the bottom edge.</span>
+                      </span>
+                    </label>
+                    <label class="theme-option">
+                      <input type="radio" name="hud-position" value="bottom" />
+                      <span class="theme-text">
+                        <strong>Bottom centre</strong>
+                        <span class="hint">Centred at the bottom of the active monitor.</span>
+                      </span>
+                    </label>
+                  </div>
+                </fieldset>
+              </section>
             </section>
 
             <section class="view" id="view-whats-new" aria-labelledby="whats-new-heading" hidden>
@@ -349,8 +511,22 @@
               <div class="release-list">
                 <article class="release-card release-latest">
                   <div class="release-head">
-                    <h3>SpeakIt 0.12.1</h3>
+                    <h3>SpeakIt 0.13.0</h3>
                     <span class="tag tag-success">Latest</span>
+                  </div>
+                  <p class="release-date">30 December 2026</p>
+                  <ul class="release-notes">
+                    <li>Start SpeakIt with Windows and reset all settings to defaults from General.</li>
+                    <li>The floating indicator can be hidden or placed at the top, near the cursor or at the bottom.</li>
+                    <li>Dictation gains press-to-start-and-stop mode, a microphone picker, start/stop sound cue, trailing space and clipboard-only output.</li>
+                    <li>Reading gains an optional pause between sentences.</li>
+                    <li>About shows downloaded file size and can remove unused voices and dictation models.</li>
+                  </ul>
+                </article>
+
+                <article class="release-card">
+                  <div class="release-head">
+                    <h3>SpeakIt 0.12.1</h3>
                   </div>
                   <p class="release-date">30 December 2026</p>
                   <ul class="release-notes">
@@ -483,6 +659,48 @@
                   </div>
                 </section>
               </div>
+
+              <section class="panel storage-panel" aria-labelledby="storage-heading">
+                <h3 class="panel-title" id="storage-heading">Storage</h3>
+                <p class="hint panel-intro">
+                  Downloaded voice and dictation model files in the app's data folder. Bundled
+                  voices are not counted.
+                </p>
+                <dl class="paths storage-summary">
+                  <div>
+                    <dt>Downloaded files</dt>
+                    <dd id="downloaded-size">0 B</dd>
+                  </div>
+                  <div>
+                    <dt>Unused files</dt>
+                    <dd id="unused-size">None</dd>
+                  </div>
+                </dl>
+                <div class="panel-action-row">
+                  <button type="button" id="remove-unused-btn" class="btn btn-danger" disabled>
+                    Remove unused voices/models…
+                  </button>
+                  <div id="remove-unused-confirm" class="confirm-row" hidden>
+                    <span id="remove-unused-text" class="confirm-text">
+                      Remove unused downloaded files?
+                    </span>
+                    <button type="button" id="remove-unused-cancel-btn" class="btn btn-small">
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      id="remove-unused-confirm-btn"
+                      class="btn btn-small btn-destructive"
+                    >
+                      Remove files
+                    </button>
+                  </div>
+                </div>
+                <p class="hint">
+                  The voice and dictation model in use are never removed, and neither are
+                  files you added by hand. Cancel any running download first.
+                </p>
+              </section>
             </section>
           </div>
 
