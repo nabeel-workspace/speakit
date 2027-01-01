@@ -30,6 +30,7 @@ pub const DEFAULT_DICTATION_MICROPHONE: &str = "";
 pub const DEFAULT_DICTATION_SOUND_CUE: bool = true;
 pub const DEFAULT_DICTATION_TRAILING_SPACE: bool = false;
 pub const DEFAULT_DICTATION_OUTPUT: DictationOutput = DictationOutput::Paste;
+pub const DEFAULT_USAGE_MODE: UsageMode = UsageMode::Both;
 
 /// Window colour theme chosen in the Appearance view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -144,6 +145,43 @@ impl DictationOutput {
     }
 }
 
+/// Which SpeakIt features are turned on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UsageMode {
+    #[default]
+    Both,
+    Reading,
+    Dictation,
+}
+
+impl UsageMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Reading => "reading",
+            Self::Dictation => "dictation",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "both" => Some(Self::Both),
+            "reading" => Some(Self::Reading),
+            "dictation" => Some(Self::Dictation),
+            _ => None,
+        }
+    }
+
+    pub fn reading_enabled(self) -> bool {
+        matches!(self, Self::Both | Self::Reading)
+    }
+
+    pub fn dictation_enabled(self) -> bool {
+        matches!(self, Self::Both | Self::Dictation)
+    }
+}
+
 /// Application configuration loaded from `%APPDATA%\SpeakIt\config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
@@ -165,6 +203,7 @@ pub struct Config {
     pub dictation_sound_cue: bool,
     pub dictation_trailing_space: bool,
     pub dictation_output: DictationOutput,
+    pub usage_mode: UsageMode,
 }
 
 /// Result of loading and validating `config.json`.
@@ -197,6 +236,7 @@ impl Config {
             dictation_sound_cue: DEFAULT_DICTATION_SOUND_CUE,
             dictation_trailing_space: DEFAULT_DICTATION_TRAILING_SPACE,
             dictation_output: DEFAULT_DICTATION_OUTPUT,
+            usage_mode: DEFAULT_USAGE_MODE,
         }
     }
 
@@ -582,6 +622,18 @@ pub fn load_or_create(
         }
     }
 
+    // Missing usage_mode keeps both features on silently so old configs need no migration.
+    if let Some(val) = map.get("usage_mode") {
+        match serde_json::from_value::<UsageMode>(val.clone()) {
+            Ok(mode) => config.usage_mode = mode,
+            Err(_) => {
+                let msg = "Invalid 'usage_mode' in config.json (must be \"both\", \"reading\" or \"dictation\"); using default \"both\"".to_string();
+                tracing::warn!("{msg}");
+                warnings.push(msg);
+            }
+        }
+    }
+
     Ok(ConfigLoadOutcome {
         config,
         warnings,
@@ -841,6 +893,69 @@ mod tests {
             assert_eq!(DictationOutput::parse(raw), Some(expected));
         }
         assert_eq!(DictationOutput::parse("both"), None);
+    }
+
+    #[test]
+    fn usage_mode_defaults_to_both_and_validates_present_values() {
+        let dir = TempDirGuard::new("usage_mode");
+        let default_voice = dir.create_dummy_voice("en_US-amy-medium.onnx");
+        let config_path = dir.path().join("config.json");
+
+        // Missing field defaults to both without a warning.
+        let json = serde_json::json!({
+            "hotkey": "Ctrl+Alt+R",
+            "voice_model_path": default_voice.to_string_lossy(),
+            "speed": 1.0,
+            "volume": 1.0,
+            "max_chars": 20000
+        });
+        fs::write(&config_path, json.to_string()).expect("write config");
+        let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+        assert!(outcome.warnings.is_empty());
+        assert_eq!(outcome.config.usage_mode, UsageMode::Both);
+
+        for (raw, expected) in [
+            ("both", UsageMode::Both),
+            ("reading", UsageMode::Reading),
+            ("dictation", UsageMode::Dictation),
+        ] {
+            let mut json = serde_json::json!({
+                "hotkey": "Ctrl+Alt+R",
+                "voice_model_path": default_voice.to_string_lossy(),
+            });
+            json["usage_mode"] = serde_json::json!(raw);
+            fs::write(&config_path, json.to_string()).expect("write config");
+            let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+            assert!(outcome.warnings.is_empty(), "raw: {raw}");
+            assert_eq!(outcome.config.usage_mode, expected, "raw: {raw}");
+        }
+
+        for bad in [serde_json::json!("speech"), serde_json::json!(1)] {
+            let mut json = serde_json::json!({
+                "hotkey": "Ctrl+Alt+R",
+                "voice_model_path": default_voice.to_string_lossy(),
+            });
+            json["usage_mode"] = bad;
+            fs::write(&config_path, json.to_string()).expect("write config");
+            let outcome = load_or_create(&config_path, &default_voice).expect("load_or_create");
+            assert_eq!(outcome.warnings.len(), 1);
+            assert_eq!(outcome.config.usage_mode, UsageMode::Both);
+        }
+
+        for (raw, expected) in [
+            ("both", Some(UsageMode::Both)),
+            (" reading ", Some(UsageMode::Reading)),
+            ("Dictation", Some(UsageMode::Dictation)),
+            ("off", None),
+        ] {
+            assert_eq!(UsageMode::parse(raw), expected);
+        }
+        assert!(UsageMode::Both.reading_enabled());
+        assert!(UsageMode::Both.dictation_enabled());
+        assert!(UsageMode::Reading.reading_enabled());
+        assert!(!UsageMode::Reading.dictation_enabled());
+        assert!(!UsageMode::Dictation.reading_enabled());
+        assert!(UsageMode::Dictation.dictation_enabled());
     }
 
     #[test]

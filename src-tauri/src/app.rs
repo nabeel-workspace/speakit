@@ -1059,6 +1059,45 @@ pub(crate) fn register_dictation_hotkey(app: &AppHandle, hotkey_str: &str) -> Re
     Ok(())
 }
 
+/// Stop and drop the running speech runtime, if any.
+pub(crate) fn stop_speech_runtime(app: &AppHandle) {
+    if let Some(holder) = app.try_state::<Mutex<Option<SpeechRuntime>>>() {
+        if let Ok(mut guard) = holder.lock() {
+            if let Some(mut runtime) = guard.take() {
+                runtime.shutdown();
+            }
+        }
+    }
+}
+
+/// Start the dictation worker for the first time or after Dictation is enabled.
+pub(crate) fn start_dictation_runtime(app: &AppHandle) -> Result<(), String> {
+    let hud = app
+        .try_state::<Arc<Hud>>()
+        .map(|state| Arc::clone(state.inner()))
+        .ok_or_else(|| "The HUD is not available.".to_string())?;
+    let runtime = dictation::runtime::DictationRuntime::start(app.clone(), hud)?;
+    let holder = app
+        .try_state::<Mutex<Option<dictation::runtime::DictationRuntime>>>()
+        .ok_or_else(|| "The dictation state is not available.".to_string())?;
+    let mut guard = holder
+        .lock()
+        .map_err(|_| "The dictation state is unavailable.".to_string())?;
+    *guard = Some(runtime);
+    Ok(())
+}
+
+/// Stop and drop the running dictation worker, if any.
+pub(crate) fn stop_dictation_runtime(app: &AppHandle) {
+    if let Some(holder) = app.try_state::<Mutex<Option<dictation::runtime::DictationRuntime>>>() {
+        if let Ok(mut guard) = holder.lock() {
+            if let Some(mut runtime) = guard.take() {
+                runtime.shutdown();
+            }
+        }
+    }
+}
+
 /// Start the speech engine for `model_path` after a voice is installed.
 ///
 /// Used when the app started with no voice and the user downloads or picks
@@ -1144,6 +1183,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         volume = outcome.config.volume,
                         max_chars = outcome.config.max_chars,
                         beep = outcome.config.beep,
+                        usage_mode = outcome.config.usage_mode.as_str(),
                         "Loaded configuration"
                     );
                     config_warnings = outcome.warnings;
@@ -1327,66 +1367,82 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 .build(app)?;
 
             let model_path = PathBuf::from(&loaded_cfg.voice_model_path);
-            let voice_ready = crate::voices::validate_voice_path(&model_path).is_ok();
-            let runtime = if voice_ready {
-                match SpeechRuntime::start(
+            let reading_enabled = loaded_cfg.usage_mode.reading_enabled();
+            let dictation_enabled = loaded_cfg.usage_mode.dictation_enabled();
+            let runtime = if !reading_enabled {
+                tracing::info!("Reading is off in the saved usage mode");
+                None
+            } else {
+                let voice_ready = crate::voices::validate_voice_path(&model_path).is_ok();
+                if voice_ready {
+                    match SpeechRuntime::start(
+                        app.handle().clone(),
+                        tray,
+                        python_exe.clone(),
+                        python_path.clone(),
+                        model_path.clone(),
+                        live,
+                        Arc::clone(&hud),
+                    ) {
+                        Ok(runtime) => {
+                            if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {
+                                runtime.speak("SpeakIt is ready.".to_string());
+                            }
+                            Some(runtime)
+                        }
+                        Err(err) => {
+                            tracing::error!(error = %err, "Failed to start speech runtime");
+                            notify_user(app.handle(), "Voice engine stopped");
+                            None
+                        }
+                    }
+                } else {
+                    // No voice installed: keep the tray app running, open the
+                    // catalog, and never download anything without the user's ask.
+                    tracing::warn!(
+                        voice = %model_path.display(),
+                        "No voice installed; waiting for a voice download"
+                    );
+                    notify_user(app.handle(), "No voice installed — open Settings");
+                    None
+                }
+            };
+            app.manage(Mutex::new(runtime));
+
+            let dictation_runtime = if dictation_enabled {
+                match dictation::runtime::DictationRuntime::start(
                     app.handle().clone(),
-                    tray,
-                    python_exe.clone(),
-                    python_path.clone(),
-                    model_path.clone(),
-                    live,
                     Arc::clone(&hud),
                 ) {
-                    Ok(runtime) => {
-                        if std::env::var_os("SPEAKIT_STARTUP_SAMPLE").is_some() {
-                            runtime.speak("SpeakIt is ready.".to_string());
-                        }
-                        Some(runtime)
-                    }
+                    Ok(runtime) => Some(runtime),
                     Err(err) => {
-                        tracing::error!(error = %err, "Failed to start speech runtime");
-                        notify_user(app.handle(), "Voice engine stopped");
+                        tracing::error!(error = %err, "Failed to start dictation runtime");
+                        notify_user(app.handle(), "Dictation unavailable");
                         None
                     }
                 }
             } else {
-                // No voice installed: keep the tray app running, open the
-                // catalog, and never download anything without the user's ask.
-                tracing::warn!(
-                    voice = %model_path.display(),
-                    "No voice installed; waiting for a voice download"
-                );
-                notify_user(app.handle(), "No voice installed — open Settings");
+                tracing::info!("Dictation is off in the saved usage mode");
                 None
-            };
-            app.manage(Mutex::new(runtime));
-
-            let dictation_runtime = match dictation::runtime::DictationRuntime::start(
-                app.handle().clone(),
-                Arc::clone(&hud),
-            ) {
-                Ok(runtime) => Some(runtime),
-                Err(err) => {
-                    tracing::error!(error = %err, "Failed to start dictation runtime");
-                    notify_user(app.handle(), "Dictation unavailable");
-                    None
-                }
             };
             app.manage(Mutex::new(dictation_runtime));
 
             let hotkey_str = loaded_cfg.hotkey.clone();
             let dictation_hotkey_str = loaded_cfg.dictation_hotkey.clone();
-            if let Err(err) = register_global_hotkey(app.handle(), &hotkey_str) {
-                tracing::error!(error = %err, "Failed to register global hotkey");
-                notify_user(app.handle(), "Hotkey in use: change it in Settings");
+            if reading_enabled {
+                if let Err(err) = register_global_hotkey(app.handle(), &hotkey_str) {
+                    tracing::error!(error = %err, "Failed to register global hotkey");
+                    notify_user(app.handle(), "Hotkey in use: change it in Settings");
+                }
             }
-            if let Err(err) = register_dictation_hotkey(app.handle(), &dictation_hotkey_str) {
-                tracing::error!(error = %err, "Failed to register dictation hotkey");
-                notify_user(
-                    app.handle(),
-                    "Dictation hotkey in use: change it in Settings",
-                );
+            if dictation_enabled {
+                if let Err(err) = register_dictation_hotkey(app.handle(), &dictation_hotkey_str) {
+                    tracing::error!(error = %err, "Failed to register dictation hotkey");
+                    notify_user(
+                        app.handle(),
+                        "Dictation hotkey in use: change it in Settings",
+                    );
+                }
             }
 
             if loaded_cfg.autostart {

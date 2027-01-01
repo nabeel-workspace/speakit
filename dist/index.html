@@ -38,11 +38,21 @@
           </div>
           <p>Select text to hear it, or use a hotkey to dictate.</p>
         </div>
-        <span
-          class="offline"
-          title="No telemetry. Reads and dictation stay offline after a download."
-          >Offline</span
-        >
+        <div class="header-status" aria-label="Online and offline use">
+          <span
+            class="net-pill net-online"
+            id="header-online"
+            title="Only voice samples and voice or dictation model downloads use the internet, and only when you ask."
+            >Online: downloads only</span
+          >
+          <span
+            class="net-pill net-offline"
+            id="header-offline"
+            aria-live="polite"
+            title="Reading and dictation run on this PC with no network after a download."
+            ><span id="header-offline-text">Offline: Reading &amp; dictation</span></span
+          >
+        </div>
       </header>
 
       <div class="workspace">
@@ -92,7 +102,9 @@
             <span>About</span>
           </button>
 
-          <p class="sidebar-note">Reads and dictation stay offline. No telemetry, ever.</p>
+          <p class="sidebar-note">
+            Active features stay offline after a download. No telemetry, ever.
+          </p>
         </nav>
 
         <form id="settings-form" novalidate>
@@ -101,14 +113,57 @@
               <div class="view-head">
                 <div>
                   <h2 id="general-heading">General</h2>
-                  <p>Keyboard shortcuts, startup and defaults.</p>
+                  <p>Usage mode, keyboard shortcuts, startup and defaults.</p>
                 </div>
                 <span class="tag">Global</span>
               </div>
 
+              <section class="panel" aria-labelledby="usage-mode-heading">
+                <h3 class="panel-title" id="usage-mode-heading">Use SpeakIt for</h3>
+                <p class="hint panel-intro">
+                  Turn off the feature you do not use. Hidden settings keep their saved
+                  values and return when you turn it back on.
+                </p>
+                <div class="theme-options">
+                  <label class="theme-option">
+                    <input type="radio" name="usage-mode" value="both" checked />
+                    <span class="theme-text">
+                      <strong>Reading and dictation</strong>
+                      <span class="hint"
+                        >Read selected text aloud and dictate with your voice.</span
+                      >
+                    </span>
+                  </label>
+                  <label class="theme-option">
+                    <input type="radio" name="usage-mode" value="reading" />
+                    <span class="theme-text">
+                      <strong>Reading only</strong>
+                      <span class="hint"
+                        >Hear selected text aloud. Hides dictation and turns off its
+                        hotkey.</span
+                      >
+                    </span>
+                  </label>
+                  <label class="theme-option">
+                    <input type="radio" name="usage-mode" value="dictation" />
+                    <span class="theme-text">
+                      <strong>Dictation only</strong>
+                      <span class="hint"
+                        >Turn speech into text. Hides reading, its voice and its
+                        hotkey.</span
+                      >
+                    </span>
+                  </label>
+                </div>
+              </section>
+
               <div id="general-hotkey-slot" class="hotkey-slot">
                 <div id="hotkey-panels" class="hotkey-panels">
-                  <section class="panel" aria-labelledby="hotkey-heading">
+                  <section
+                    class="panel"
+                    id="read-hotkey-panel"
+                    aria-labelledby="hotkey-heading"
+                  >
                     <h3 class="panel-title" id="hotkey-heading">Read hotkey</h3>
                     <div class="hotkey-row">
                       <output
@@ -125,7 +180,11 @@
                     </p>
                   </section>
 
-                  <section class="panel" aria-labelledby="dictation-hotkey-heading">
+                  <section
+                    class="panel"
+                    id="dictation-hotkey-panel"
+                    aria-labelledby="dictation-hotkey-heading"
+                  >
                     <h3 class="panel-title" id="dictation-hotkey-heading">
                       Dictation hotkey
                     </h3>
@@ -511,8 +570,20 @@
               <div class="release-list">
                 <article class="release-card release-latest">
                   <div class="release-head">
-                    <h3>SpeakIt 0.13.0</h3>
+                    <h3>SpeakIt 0.14.0</h3>
                     <span class="tag tag-success">Latest</span>
+                  </div>
+                  <p class="release-date">31 December 2026</p>
+                  <ul class="release-notes">
+                    <li>Choose Reading and dictation, Reading only or Dictation only in General.</li>
+                    <li>The unused feature disappears from Settings and its hotkey and engine are turned off.</li>
+                    <li>The header shows what is online (downloads only) and what is offline (your active features).</li>
+                  </ul>
+                </article>
+
+                <article class="release-card">
+                  <div class="release-head">
+                    <h3>SpeakIt 0.13.0</h3>
                   </div>
                   <p class="release-date">30 December 2026</p>
                   <ul class="release-notes">

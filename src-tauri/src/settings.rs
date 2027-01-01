@@ -1,6 +1,6 @@
 use crate::app::{register_dictation_hotkey, register_global_hotkey, SpeechRuntime};
 use crate::catalog::{CatalogVoice, VoiceCatalog};
-use crate::config::{self, Config, DictationMode, DictationOutput, HudPosition, Theme};
+use crate::config::{self, Config, DictationMode, DictationOutput, HudPosition, Theme, UsageMode};
 use crate::dictation::capture::available_microphone_names;
 use crate::dictation::catalog::{DictationCatalog, DictationModelView};
 use crate::download;
@@ -76,6 +76,7 @@ pub struct SettingsView {
     pub dictation_sound_cue: bool,
     pub dictation_trailing_space: bool,
     pub dictation_output: String,
+    pub usage_mode: String,
     pub microphones: Vec<String>,
     pub downloaded_bytes: u64,
     pub unused_bytes: u64,
@@ -121,6 +122,7 @@ impl SettingsView {
             dictation_sound_cue: config.dictation_sound_cue,
             dictation_trailing_space: config.dictation_trailing_space,
             dictation_output: config.dictation_output.as_str().to_string(),
+            usage_mode: config.usage_mode.as_str().to_string(),
             microphones,
             downloaded_bytes: storage.downloaded_bytes,
             unused_bytes: storage.unused_bytes,
@@ -159,6 +161,7 @@ pub struct SettingsInput {
     pub dictation_sound_cue: bool,
     pub dictation_trailing_space: bool,
     pub dictation_output: String,
+    pub usage_mode: String,
 }
 
 /// Settings that passed validation, with trimmed hotkeys.
@@ -182,119 +185,165 @@ pub struct ValidatedSettings {
     pub dictation_sound_cue: bool,
     pub dictation_trailing_space: bool,
     pub dictation_output: DictationOutput,
+    pub usage_mode: UsageMode,
 }
 
-/// Validate every field before anything is persisted or re-registered.
+/// Validate every active field before anything is persisted or re-registered.
+///
+/// Fields belonging to a disabled usage mode are kept out of validation and
+/// are not written on Save, so a Dictation only config needs no voice and a
+/// Reading only config needs no dictation model.
 pub fn validate_input(input: &SettingsInput) -> Result<ValidatedSettings, String> {
+    let usage_mode = UsageMode::parse(&input.usage_mode)
+        .ok_or_else(|| "Usage mode must be both, reading or dictation.".to_string())?;
+    let reading_enabled = usage_mode.reading_enabled();
+    let dictation_enabled = usage_mode.dictation_enabled();
+
     let hotkey = input.hotkey.trim().to_string();
-    if hotkey.is_empty() {
-        return Err("Hotkey cannot be empty.".to_string());
-    }
-    if !config::is_valid_hotkey(&hotkey) {
-        return Err("Hotkey is not valid. Use a combination like Ctrl+Alt+R.".to_string());
-    }
-    if !config::has_modifier(&hotkey) {
-        return Err("Hotkey needs at least one modifier: Ctrl, Alt, Shift or Super.".to_string());
+    if reading_enabled {
+        if hotkey.is_empty() {
+            return Err("Hotkey cannot be empty.".to_string());
+        }
+        if !config::is_valid_hotkey(&hotkey) {
+            return Err("Hotkey is not valid. Use a combination like Ctrl+Alt+R.".to_string());
+        }
+        if !config::has_modifier(&hotkey) {
+            return Err(
+                "Hotkey needs at least one modifier: Ctrl, Alt, Shift or Super.".to_string(),
+            );
+        }
     }
 
     let dictation_hotkey = input.dictation_hotkey.trim().to_string();
-    if dictation_hotkey.is_empty() {
-        return Err("Dictation hotkey cannot be empty.".to_string());
+    if dictation_enabled {
+        if dictation_hotkey.is_empty() {
+            return Err("Dictation hotkey cannot be empty.".to_string());
+        }
+        if !config::is_valid_hotkey(&dictation_hotkey) {
+            return Err(
+                "Dictation hotkey is not valid. Use a combination like Ctrl+Alt+D.".to_string(),
+            );
+        }
+        if !config::has_modifier(&dictation_hotkey) {
+            return Err(
+                "Dictation hotkey needs at least one modifier: Ctrl, Alt, Shift or Super."
+                    .to_string(),
+            );
+        }
     }
-    if !config::is_valid_hotkey(&dictation_hotkey) {
-        return Err(
-            "Dictation hotkey is not valid. Use a combination like Ctrl+Alt+D.".to_string(),
-        );
-    }
-    if !config::has_modifier(&dictation_hotkey) {
-        return Err(
-            "Dictation hotkey needs at least one modifier: Ctrl, Alt, Shift or Super.".to_string(),
-        );
-    }
-    let read_shortcut =
-        Shortcut::from_str(&hotkey).map_err(|err| format!("Hotkey is not valid: {err}"))?;
-    let dictation_shortcut = Shortcut::from_str(&dictation_hotkey)
-        .map_err(|err| format!("Dictation hotkey is not valid: {err}"))?;
-    if read_shortcut == dictation_shortcut {
-        return Err("Read and dictation hotkeys must be different.".to_string());
+    if reading_enabled && dictation_enabled {
+        let read_shortcut =
+            Shortcut::from_str(&hotkey).map_err(|err| format!("Hotkey is not valid: {err}"))?;
+        let dictation_shortcut = Shortcut::from_str(&dictation_hotkey)
+            .map_err(|err| format!("Dictation hotkey is not valid: {err}"))?;
+        if read_shortcut == dictation_shortcut {
+            return Err("Read and dictation hotkeys must be different.".to_string());
+        }
     }
 
     let dictation_model = input.dictation_model.trim().to_string();
-    if !crate::dictation::catalog::is_valid_model_id(&dictation_model) {
+    if dictation_enabled && !crate::dictation::catalog::is_valid_model_id(&dictation_model) {
         return Err("Choose a dictation model from the list.".to_string());
     }
 
-    if !input.speed.is_finite() || !(config::MIN_SPEED..=config::MAX_SPEED).contains(&input.speed) {
-        return Err(format!(
-            "Speed must be between {} and {}.",
-            config::MIN_SPEED,
-            config::MAX_SPEED
-        ));
-    }
-
-    if !input.volume.is_finite()
-        || !(config::MIN_VOLUME..=config::MAX_VOLUME).contains(&input.volume)
-    {
-        return Err(format!(
-            "Volume must be between {} and {}.",
-            config::MIN_VOLUME,
-            config::MAX_VOLUME
-        ));
-    }
-
-    if input.max_chars < 1 {
-        return Err("Max characters must be at least 1.".to_string());
-    }
+    let (speed, volume, max_chars, sentence_pause_ms, voice_model_path) = if reading_enabled {
+        if !input.speed.is_finite()
+            || !(config::MIN_SPEED..=config::MAX_SPEED).contains(&input.speed)
+        {
+            return Err(format!(
+                "Speed must be between {} and {}.",
+                config::MIN_SPEED,
+                config::MAX_SPEED
+            ));
+        }
+        if !input.volume.is_finite()
+            || !(config::MIN_VOLUME..=config::MAX_VOLUME).contains(&input.volume)
+        {
+            return Err(format!(
+                "Volume must be between {} and {}.",
+                config::MIN_VOLUME,
+                config::MAX_VOLUME
+            ));
+        }
+        if input.max_chars < 1 {
+            return Err("Max characters must be at least 1.".to_string());
+        }
+        if input.sentence_pause_ms > config::MAX_SENTENCE_PAUSE_MS {
+            return Err(format!(
+                "Pause between sentences must be between {} and {} ms.",
+                config::MIN_SENTENCE_PAUSE_MS,
+                config::MAX_SENTENCE_PAUSE_MS
+            ));
+        }
+        let voice_path = input.voice_model_path.trim();
+        if voice_path.is_empty() {
+            return Err("Choose a voice.".to_string());
+        }
+        let voice_path = PathBuf::from(voice_path);
+        voices::validate_voice_path(&voice_path)?;
+        (
+            input.speed,
+            input.volume,
+            input.max_chars,
+            input.sentence_pause_ms,
+            voice_path.to_string_lossy().into_owned(),
+        )
+    } else {
+        (
+            config::DEFAULT_SPEED,
+            config::DEFAULT_VOLUME,
+            config::DEFAULT_MAX_CHARS,
+            config::DEFAULT_SENTENCE_PAUSE_MS,
+            String::new(),
+        )
+    };
 
     let theme = Theme::parse(&input.theme)
         .ok_or_else(|| "Theme must be system, light or dark.".to_string())?;
 
     let hud_position = HudPosition::parse(&input.hud_position)
         .ok_or_else(|| "Floating indicator position must be top, cursor or bottom.".to_string())?;
-    let dictation_mode = DictationMode::parse(&input.dictation_mode)
-        .ok_or_else(|| "Dictation mode must be hold or toggle.".to_string())?;
-    let dictation_output = DictationOutput::parse(&input.dictation_output)
-        .ok_or_else(|| "Dictation output must be paste or clipboard.".to_string())?;
-    if input.sentence_pause_ms > config::MAX_SENTENCE_PAUSE_MS {
-        return Err(format!(
-            "Pause between sentences must be between {} and {} ms.",
-            config::MIN_SENTENCE_PAUSE_MS,
-            config::MAX_SENTENCE_PAUSE_MS
-        ));
-    }
-    let dictation_microphone = input.dictation_microphone.trim().to_string();
-    if dictation_microphone.chars().count() > 512
-        || dictation_microphone.chars().any(char::is_control)
-    {
-        return Err("Microphone name is not valid.".to_string());
-    }
 
-    let voice_path = input.voice_model_path.trim();
-    if voice_path.is_empty() {
-        return Err("Choose a voice.".to_string());
-    }
-    let voice_path = PathBuf::from(voice_path);
-    voices::validate_voice_path(&voice_path)?;
+    let (dictation_mode, dictation_output, dictation_microphone) = if dictation_enabled {
+        let dictation_mode = DictationMode::parse(&input.dictation_mode)
+            .ok_or_else(|| "Dictation mode must be hold or toggle.".to_string())?;
+        let dictation_output = DictationOutput::parse(&input.dictation_output)
+            .ok_or_else(|| "Dictation output must be paste or clipboard.".to_string())?;
+        let dictation_microphone = input.dictation_microphone.trim().to_string();
+        if dictation_microphone.chars().count() > 512
+            || dictation_microphone.chars().any(char::is_control)
+        {
+            return Err("Microphone name is not valid.".to_string());
+        }
+        (dictation_mode, dictation_output, dictation_microphone)
+    } else {
+        (
+            config::DEFAULT_DICTATION_MODE,
+            config::DEFAULT_DICTATION_OUTPUT,
+            String::new(),
+        )
+    };
 
     Ok(ValidatedSettings {
         hotkey,
-        speed: input.speed,
-        volume: input.volume,
-        max_chars: input.max_chars,
+        speed,
+        volume,
+        max_chars,
         beep: input.beep,
         theme,
-        voice_model_path: voice_path.to_string_lossy().into_owned(),
+        voice_model_path,
         dictation_hotkey,
         dictation_model,
         autostart: input.autostart,
         hud_enabled: input.hud_enabled,
         hud_position,
-        sentence_pause_ms: input.sentence_pause_ms,
+        sentence_pause_ms,
         dictation_mode,
         dictation_microphone,
         dictation_sound_cue: input.dictation_sound_cue,
         dictation_trailing_space: input.dictation_trailing_space,
         dictation_output,
+        usage_mode,
     })
 }
 
@@ -471,9 +520,12 @@ pub fn select_voice(
         .map_err(|_| "Settings are unavailable.".to_string())?;
     let old_voice = config.voice_model_path.clone();
     let unchanged = platform::same_path(Path::new(&old_voice), &voice_path);
+    // Reading can be turned off in the usage mode; in that case the engine
+    // stays off even if a voice file changes.
+    let reading_enabled = config.usage_mode.reading_enabled();
     let mut engine_started = false;
 
-    if !unchanged {
+    if !unchanged && reading_enabled {
         let engine_running = runtime
             .lock()
             .map(|guard| guard.is_some())
@@ -494,7 +546,7 @@ pub fn select_voice(
     updated.voice_model_path = voice_path.to_string_lossy().into_owned();
 
     if let Err(err) = config::save_to_path(&state.config_path, &updated) {
-        if !unchanged {
+        if !unchanged && reading_enabled {
             if engine_started {
                 // The previous state was "no engine". Stopping the one we just
                 // started restores it.
@@ -570,6 +622,7 @@ pub fn reset_settings(
         dictation_sound_cue: config::DEFAULT_DICTATION_SOUND_CUE,
         dictation_trailing_space: config::DEFAULT_DICTATION_TRAILING_SPACE,
         dictation_output: config::DEFAULT_DICTATION_OUTPUT.as_str().to_string(),
+        usage_mode: config::DEFAULT_USAGE_MODE.as_str().to_string(),
     };
     let view = apply_settings(&app, state.inner(), runtime.inner(), input)?;
     tracing::info!("Settings reset to defaults");
@@ -583,33 +636,70 @@ fn apply_settings(
     input: SettingsInput,
 ) -> Result<SettingsView, String> {
     let validated = validate_input(&input)?;
-    let Some(model_entry) = state.dictation_catalog.find(&validated.dictation_model) else {
-        return Err("That dictation model is not available.".to_string());
+    let usage_mode = validated.usage_mode;
+    let reading_enabled = usage_mode.reading_enabled();
+    let dictation_enabled = usage_mode.dictation_enabled();
+    let dictation_model = if dictation_enabled {
+        match state.dictation_catalog.find(&validated.dictation_model) {
+            Some(entry) => Some(entry.id.clone()),
+            None => return Err("That dictation model is not available.".to_string()),
+        }
+    } else {
+        None
     };
-    let dictation_model = model_entry.id.clone();
 
     let mut config = state
         .config
         .lock()
         .map_err(|_| "Settings are unavailable.".to_string())?;
 
+    let reading_was = config.usage_mode.reading_enabled();
+    let dictation_was = config.usage_mode.dictation_enabled();
+
     let old_shortcut = Shortcut::from_str(&config.hotkey)
         .map_err(|err| format!("Current hotkey is invalid: {err}"))?;
-    let new_shortcut = Shortcut::from_str(&validated.hotkey)
-        .map_err(|err| format!("Hotkey is not valid: {err}"))?;
-    let hotkey_changed = old_shortcut != new_shortcut;
-
     let old_dictation_shortcut = Shortcut::from_str(&config.dictation_hotkey)
         .map_err(|err| format!("Current dictation hotkey is invalid: {err}"))?;
-    let new_dictation_shortcut = Shortcut::from_str(&validated.dictation_hotkey)
-        .map_err(|err| format!("Dictation hotkey is not valid: {err}"))?;
-    let dictation_hotkey_changed = old_dictation_shortcut != new_dictation_shortcut;
+    let old_hotkey = config.hotkey.clone();
+    let old_dictation_hotkey = config.dictation_hotkey.clone();
+
+    // Only active features validate and change their hotkeys. An inactive
+    // feature keeps its saved shortcut and settings until re-enabled.
+    let new_shortcut = if reading_enabled {
+        Shortcut::from_str(&validated.hotkey)
+            .map_err(|err| format!("Hotkey is not valid: {err}"))?
+    } else {
+        old_shortcut
+    };
+    let new_dictation_shortcut = if dictation_enabled {
+        Shortcut::from_str(&validated.dictation_hotkey)
+            .map_err(|err| format!("Dictation hotkey is not valid: {err}"))?
+    } else {
+        old_dictation_shortcut
+    };
+    let hotkey_changed = reading_enabled && old_shortcut != new_shortcut;
+    let dictation_hotkey_changed =
+        dictation_enabled && old_dictation_shortcut != new_dictation_shortcut;
+    let read_register = reading_enabled && (!reading_was || hotkey_changed);
+    let read_unregister_old = reading_was && (hotkey_changed || !reading_enabled);
+    let dictation_register = dictation_enabled && (!dictation_was || dictation_hotkey_changed);
+    let dictation_unregister_old =
+        dictation_was && (dictation_hotkey_changed || !dictation_enabled);
+
+    // A mode switch or a hotkey swap can reuse the shortcut that the other
+    // feature is about to release. Release that old shortcut first; rollback
+    // registers it again if anything later fails.
+    let old_dictation_released =
+        read_register && dictation_unregister_old && old_dictation_shortcut == new_shortcut;
+    let old_read_released =
+        dictation_register && read_unregister_old && old_shortcut == new_dictation_shortcut;
 
     let old_voice = config.voice_model_path.clone();
-    let voice_changed = !platform::same_path(
-        Path::new(&old_voice),
-        Path::new(&validated.voice_model_path),
-    );
+    let voice_changed = reading_enabled
+        && !platform::same_path(
+            Path::new(&old_voice),
+            Path::new(&validated.voice_model_path),
+        );
 
     let autostart_changed = validated.autostart != config.autostart;
     let autostart_exe = if autostart_changed {
@@ -621,105 +711,152 @@ fn apply_settings(
         None
     };
 
-    // Register each new hotkey while its old one still works, so a conflict
+    let mut pending = PendingChanges {
+        read_registered: false,
+        new_read_shortcut: new_shortcut,
+        dictation_registered: false,
+        new_dictation_shortcut,
+        old_hotkey: &old_hotkey,
+        old_dictation_hotkey: &old_dictation_hotkey,
+        old_read_released: false,
+        old_dictation_released: false,
+        voice_switched: false,
+        old_voice: &old_voice,
+        engine_started: false,
+        dictation_started: false,
+    };
+
+    if old_dictation_released {
+        if let Err(err) = app.global_shortcut().unregister(old_dictation_shortcut) {
+            pending.rollback(app, runtime);
+            return Err(format!(
+                "Could not switch hotkeys ({err}). The previous hotkeys are still active."
+            ));
+        }
+        pending.old_dictation_released = true;
+    }
+    if old_read_released {
+        if let Err(err) = app.global_shortcut().unregister(old_shortcut) {
+            pending.rollback(app, runtime);
+            return Err(format!(
+                "Could not switch hotkeys ({err}). The previous hotkeys are still active."
+            ));
+        }
+        pending.old_read_released = true;
+    }
+
+    // Register each needed hotkey while its old one still works, so a conflict
     // leaves the app unchanged. Roll back any new registration on failure.
-    if hotkey_changed {
-        register_global_hotkey(app, &validated.hotkey).map_err(|err| {
-            format!(
+    if read_register {
+        if let Err(err) = register_global_hotkey(app, &validated.hotkey) {
+            pending.rollback(app, runtime);
+            return Err(format!(
                 "Could not register {} ({err}). The previous hotkey is still active.",
                 validated.hotkey
-            )
-        })?;
+            ));
+        }
+        pending.read_registered = true;
     }
-    if dictation_hotkey_changed {
+    if dictation_register {
         if let Err(err) = register_dictation_hotkey(app, &validated.dictation_hotkey) {
-            if hotkey_changed {
-                let _ = app.global_shortcut().unregister(new_shortcut);
-            }
+            pending.rollback(app, runtime);
             return Err(format!(
                 "Could not register {} ({err}). The previous dictation hotkey is still active.",
                 validated.dictation_hotkey
             ));
         }
+        pending.dictation_registered = true;
     }
 
-    let mut voice_switched = false;
-    let mut engine_started = false;
-    if voice_changed {
-        let voice_change_result =
-            match request_voice_change(runtime, PathBuf::from(&validated.voice_model_path)) {
-                Ok(Some(rx)) => match wait_for_voice_result(rx, "Voice switch") {
-                    Ok(()) => {
-                        voice_switched = true;
-                        Ok(())
-                    }
-                    Err(err) => Err(err),
-                },
-                Ok(None) => {
-                    // No engine is running yet (common after a first-run download).
-                    // Start it now so the chosen voice applies without a restart.
-                    match crate::app::start_speech_runtime(
-                        app,
-                        state,
-                        PathBuf::from(&validated.voice_model_path),
-                    ) {
+    if reading_enabled {
+        if voice_changed {
+            let voice_change_result =
+                match request_voice_change(runtime, PathBuf::from(&validated.voice_model_path)) {
+                    Ok(Some(rx)) => match wait_for_voice_result(rx, "Voice switch") {
                         Ok(()) => {
-                            engine_started = true;
+                            pending.voice_switched = true;
                             Ok(())
                         }
                         Err(err) => Err(err),
+                    },
+                    Ok(None) => {
+                        // No engine is running yet (common after a first-run download
+                        // or while Reading was turned off). Start it now so the chosen
+                        // voice applies without a restart.
+                        match crate::app::start_speech_runtime(
+                            app,
+                            state,
+                            PathBuf::from(&validated.voice_model_path),
+                        ) {
+                            Ok(()) => {
+                                pending.engine_started = true;
+                                Ok(())
+                            }
+                            Err(err) => Err(err),
+                        }
                     }
-                }
-                Err(err) => Err(err),
-            };
+                    Err(err) => Err(err),
+                };
 
-        if let Err(err) = voice_change_result {
-            if hotkey_changed {
-                let _ = app.global_shortcut().unregister(new_shortcut);
+            if let Err(err) = voice_change_result {
+                pending.rollback(app, runtime);
+                return Err(err);
             }
-            if dictation_hotkey_changed {
-                let _ = app.global_shortcut().unregister(new_dictation_shortcut);
+        } else if !reading_was {
+            // Reading was disabled; start the engine for the saved voice.
+            if let Err(err) = crate::app::start_speech_runtime(
+                app,
+                state,
+                PathBuf::from(&validated.voice_model_path),
+            ) {
+                pending.rollback(app, runtime);
+                return Err(err);
             }
+            pending.engine_started = true;
+        }
+    }
+
+    if dictation_enabled && !dictation_was {
+        if let Err(err) = crate::app::start_dictation_runtime(app) {
+            pending.rollback(app, runtime);
             return Err(err);
         }
+        pending.dictation_started = true;
     }
 
     if let Some(exe) = autostart_exe.as_deref() {
         if let Err(err) = platform::set_autostart(validated.autostart, exe) {
-            rollback_settings_changes(
-                app,
-                runtime,
-                hotkey_changed,
-                new_shortcut,
-                dictation_hotkey_changed,
-                new_dictation_shortcut,
-                voice_switched,
-                &old_voice,
-                engine_started,
-            );
+            pending.rollback(app, runtime);
             return Err(err);
         }
     }
 
     let mut updated = config.clone();
-    updated.hotkey = validated.hotkey;
-    updated.speed = validated.speed;
-    updated.volume = validated.volume;
-    updated.max_chars = validated.max_chars;
-    updated.beep = validated.beep;
+    updated.usage_mode = usage_mode;
     updated.theme = validated.theme;
-    updated.voice_model_path = validated.voice_model_path;
-    updated.dictation_hotkey = validated.dictation_hotkey;
-    updated.dictation_model = dictation_model;
     updated.autostart = validated.autostart;
     updated.hud_enabled = validated.hud_enabled;
     updated.hud_position = validated.hud_position;
-    updated.sentence_pause_ms = validated.sentence_pause_ms;
-    updated.dictation_mode = validated.dictation_mode;
-    updated.dictation_microphone = validated.dictation_microphone;
-    updated.dictation_sound_cue = validated.dictation_sound_cue;
-    updated.dictation_trailing_space = validated.dictation_trailing_space;
-    updated.dictation_output = validated.dictation_output;
+    if reading_enabled {
+        updated.hotkey = validated.hotkey;
+        updated.speed = validated.speed;
+        updated.volume = validated.volume;
+        updated.max_chars = validated.max_chars;
+        updated.beep = validated.beep;
+        updated.voice_model_path = validated.voice_model_path;
+        updated.sentence_pause_ms = validated.sentence_pause_ms;
+    }
+    if dictation_enabled {
+        updated.dictation_hotkey = validated.dictation_hotkey;
+        if let Some(model) = dictation_model {
+            updated.dictation_model = model;
+        }
+        updated.dictation_mode = validated.dictation_mode;
+        updated.dictation_microphone = validated.dictation_microphone;
+        updated.dictation_sound_cue = validated.dictation_sound_cue;
+        updated.dictation_trailing_space = validated.dictation_trailing_space;
+        updated.dictation_output = validated.dictation_output;
+    }
 
     if let Err(err) = config::save_to_path(&state.config_path, &updated) {
         if let Some(exe) = autostart_exe.as_deref() {
@@ -730,26 +867,16 @@ fn apply_settings(
                 );
             }
         }
-        rollback_settings_changes(
-            app,
-            runtime,
-            hotkey_changed,
-            new_shortcut,
-            dictation_hotkey_changed,
-            new_dictation_shortcut,
-            voice_switched,
-            &old_voice,
-            engine_started,
-        );
+        pending.rollback(app, runtime);
         return Err(format!("Could not save settings: {err}"));
     }
 
-    if hotkey_changed {
+    if read_unregister_old && !old_read_released {
         if let Err(err) = app.global_shortcut().unregister(old_shortcut) {
             tracing::warn!(error = %err, "Failed to unregister the previous hotkey");
         }
     }
-    if dictation_hotkey_changed {
+    if dictation_unregister_old && !old_dictation_released {
         if let Err(err) = app.global_shortcut().unregister(old_dictation_shortcut) {
             tracing::warn!(
                 error = %err,
@@ -757,8 +884,16 @@ fn apply_settings(
             );
         }
     }
-
     *config = updated.clone();
+    // Release the config lock before joining runtime workers, which read
+    // settings while finishing a transcription or read.
+    drop(config);
+    if !reading_enabled {
+        crate::app::stop_speech_runtime(app);
+    }
+    if !dictation_enabled {
+        crate::app::stop_dictation_runtime(app);
+    }
     if !updated.hud_enabled {
         if let Some(hud) = app.try_state::<Arc<crate::hud::Hud>>() {
             hud.hide_now();
@@ -777,6 +912,7 @@ fn apply_settings(
     }
 
     tracing::info!(
+        usage_mode = updated.usage_mode.as_str(),
         hotkey = %updated.hotkey,
         speed = updated.speed,
         volume = updated.volume,
@@ -798,37 +934,60 @@ fn apply_settings(
     Ok(collect_view(state, &updated))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rollback_settings_changes(
-    app: &AppHandle,
-    runtime: &Mutex<Option<SpeechRuntime>>,
-    hotkey_changed: bool,
-    new_shortcut: Shortcut,
-    dictation_hotkey_changed: bool,
+/// New registrations, runtime starts and voice switches made before a save.
+/// Rolling back leaves the previous mode, hotkeys and runtimes in place.
+struct PendingChanges<'a> {
+    read_registered: bool,
+    new_read_shortcut: Shortcut,
+    dictation_registered: bool,
     new_dictation_shortcut: Shortcut,
+    old_hotkey: &'a str,
+    old_dictation_hotkey: &'a str,
+    old_read_released: bool,
+    old_dictation_released: bool,
     voice_switched: bool,
-    old_voice: &str,
+    old_voice: &'a str,
     engine_started: bool,
-) {
-    // The old shortcuts were never unregistered, so dropping the new ones is
-    // enough to leave the previous hotkeys working.
-    if hotkey_changed {
-        let _ = app.global_shortcut().unregister(new_shortcut);
-    }
-    if dictation_hotkey_changed {
-        let _ = app.global_shortcut().unregister(new_dictation_shortcut);
-    }
-    if voice_switched {
-        if let Ok(Some(rx)) = request_voice_change(runtime, PathBuf::from(old_voice)) {
-            if let Err(revert_err) = wait_for_voice_result(rx, "Restore previous voice") {
-                tracing::error!(error = %revert_err, "Failed to restore the previous voice");
+    dictation_started: bool,
+}
+
+impl PendingChanges<'_> {
+    fn rollback(self, app: &AppHandle, runtime: &Mutex<Option<SpeechRuntime>>) {
+        if self.read_registered {
+            let _ = app.global_shortcut().unregister(self.new_read_shortcut);
+        }
+        if self.dictation_registered {
+            let _ = app
+                .global_shortcut()
+                .unregister(self.new_dictation_shortcut);
+        }
+        // The old shortcuts normally stay registered; only ones released for
+        // reuse need to be put back into service.
+        if self.old_read_released {
+            if let Err(err) = register_global_hotkey(app, self.old_hotkey) {
+                tracing::error!(error = %err, "Failed to restore the previous hotkey");
             }
         }
-    }
-    if engine_started {
-        // Restore the previous "no engine" state.
-        if let Ok(mut guard) = runtime.lock() {
-            drop(guard.take());
+        if self.old_dictation_released {
+            if let Err(err) = register_dictation_hotkey(app, self.old_dictation_hotkey) {
+                tracing::error!(
+                    error = %err,
+                    "Failed to restore the previous dictation hotkey"
+                );
+            }
+        }
+        if self.voice_switched {
+            if let Ok(Some(rx)) = request_voice_change(runtime, PathBuf::from(self.old_voice)) {
+                if let Err(revert_err) = wait_for_voice_result(rx, "Restore previous voice") {
+                    tracing::error!(error = %revert_err, "Failed to restore the previous voice");
+                }
+            }
+        }
+        if self.engine_started {
+            crate::app::stop_speech_runtime(app);
+        }
+        if self.dictation_started {
+            crate::app::stop_dictation_runtime(app);
         }
     }
 }
@@ -975,6 +1134,7 @@ mod tests {
             dictation_sound_cue: true,
             dictation_trailing_space: false,
             dictation_output: "paste".to_string(),
+            usage_mode: "both".to_string(),
         }
     }
 
@@ -1011,6 +1171,46 @@ mod tests {
         assert!(validated.dictation_sound_cue);
         assert!(!validated.dictation_trailing_space);
         assert_eq!(validated.dictation_output, DictationOutput::Paste);
+        assert_eq!(validated.usage_mode, UsageMode::Both);
+    }
+
+    #[test]
+    fn validates_active_fields_for_each_usage_mode() {
+        let mut settings = input("Ctrl+Alt+R", 1.0, 1.0, 100);
+
+        settings.usage_mode = " dictation ".to_string();
+        settings.voice_model_path = String::new();
+        settings.hotkey = "not a hotkey".to_string();
+        settings.dictation_hotkey = "Ctrl+Alt+R".to_string();
+        let validated = validate_input(&settings).expect("dictation only needs no voice");
+        assert_eq!(validated.usage_mode, UsageMode::Dictation);
+
+        settings.usage_mode = "reading".to_string();
+        settings.voice_model_path = test_voice().display().to_string();
+        settings.hotkey = "Ctrl+Alt+R".to_string();
+        settings.dictation_hotkey = "not a hotkey".to_string();
+        settings.dictation_model = "../escape".to_string();
+        let validated = validate_input(&settings).expect("reading only ignores dictation fields");
+        assert_eq!(validated.usage_mode, UsageMode::Reading);
+
+        settings.usage_mode = "both".to_string();
+        assert!(validate_input(&settings).is_err());
+        settings.dictation_hotkey = "Ctrl+Alt+R".to_string();
+        settings.dictation_model = "base.en".to_string();
+        assert_eq!(
+            validate_input(&settings),
+            Err("Read and dictation hotkeys must be different.".to_string())
+        );
+
+        settings.usage_mode = "off".to_string();
+        assert_eq!(
+            validate_input(&settings),
+            Err("Usage mode must be both, reading or dictation.".to_string())
+        );
+
+        settings.usage_mode = "reading".to_string();
+        settings.voice_model_path = String::new();
+        assert!(validate_input(&settings).is_err());
     }
 
     #[test]

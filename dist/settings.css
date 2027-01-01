@@ -17,6 +17,7 @@
   --primary-foreground: #fafafa;
   --destructive: #b91c1c;
   --success: #166534;
+  --online: #b45309;
   --ring: #71717a;
   --radius: 8px;
   --shadow: 0 1px 2px rgba(9, 9, 11, 0.05);
@@ -35,6 +36,7 @@
   --primary-foreground: #18181b;
   --destructive: #f87171;
   --success: #4ade80;
+  --online: #fbbf24;
   --ring: #a1a1aa;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
 }
@@ -119,25 +121,46 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.offline {
-  display: inline-flex;
+.header-status {
+  display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
+}
+
+.net-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 3px 9px;
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-foreground);
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
-.offline::before {
+.net-pill::before {
   content: "";
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  background: var(--muted-foreground);
+}
+
+.net-online {
+  border-style: dashed;
+}
+
+.net-online::before {
+  background: var(--online);
+}
+
+.net-offline::before {
   background: var(--success);
 }
 

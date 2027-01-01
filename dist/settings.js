@@ -63,6 +63,11 @@
     removeUnusedText: $("remove-unused-text"),
     removeUnusedCancelBtn: $("remove-unused-cancel-btn"),
     removeUnusedConfirmBtn: $("remove-unused-confirm-btn"),
+    usageModeInputs: [...document.querySelectorAll('input[name="usage-mode"]')],
+    headerOffline: $("header-offline"),
+    headerOfflineText: $("header-offline-text"),
+    readHotkeyPanel: $("read-hotkey-panel"),
+    dictationHotkeyPanel: $("dictation-hotkey-panel"),
     themeInputs: [...document.querySelectorAll('input[name="theme"]')],
     pages: [...document.querySelectorAll(".view")],
     views: document.querySelector(".views"),
@@ -144,6 +149,9 @@
   let currentDictationModel = "base.en";
   let currentDictationMode = "hold";
   let currentDictationOutput = "paste";
+  let currentUsageMode = "both";
+  let savedUsageMode = "both";
+  let currentPage = "general";
   let currentHudPosition = "top";
   let currentMicrophone = "";
   let microphones = [];
@@ -207,6 +215,10 @@
     `${count} file${count === 1 ? "" : "s"}`;
   const choiceValue = (value, allowed, fallback) =>
     allowed.includes(value) ? value : fallback;
+  const readingEnabled = () =>
+    currentUsageMode === "both" || currentUsageMode === "reading";
+  const dictationEnabled = () =>
+    currentUsageMode === "both" || currentUsageMode === "dictation";
   const normalizePath = (path) =>
     String(path ?? "")
       .replace(/\//g, "\\")
@@ -399,8 +411,55 @@
     rememberTheme(choice);
   }
 
+  function applyUsageMode() {
+    const reading = readingEnabled();
+    const dictation = dictationEnabled();
+
+    for (const [page, enabled] of [
+      ["reading", reading],
+      ["dictation", dictation],
+    ]) {
+      const nav = els.navItems.find((item) => item.dataset.page === page);
+      if (nav) nav.hidden = !enabled;
+    }
+    if (els.readHotkeyPanel) els.readHotkeyPanel.hidden = !reading;
+    if (els.dictationHotkeyPanel) els.dictationHotkeyPanel.hidden = !dictation;
+
+    if (els.headerOffline) {
+      const label =
+        reading && dictation
+          ? "Offline: Reading & dictation"
+          : reading
+            ? "Offline: Reading"
+            : "Offline: Dictation";
+      if (els.headerOfflineText) {
+        els.headerOfflineText.textContent = label;
+      } else {
+        els.headerOffline.textContent = label;
+      }
+      els.headerOffline.title =
+        reading && dictation
+          ? "Reading and dictation run on this PC with no network after a download."
+          : reading
+            ? "Reading runs on this PC with no network after the voice download."
+            : "Dictation runs on this PC with no network after the model download.";
+    }
+
+    if (
+      (currentPage === "reading" && !reading) ||
+      (currentPage === "dictation" && !dictation)
+    ) {
+      showPage("general");
+    }
+    validateMaxChars();
+    syncActions();
+  }
+
   function showPage(page) {
+    if (page === "reading" && !readingEnabled()) page = "general";
+    if (page === "dictation" && !dictationEnabled()) page = "general";
     if (!els.pages.some((view) => view.id === `view-${page}`)) return;
+    currentPage = page;
 
     const hotkeySlot =
       page === "dictation"
@@ -434,8 +493,9 @@
   }
 
   function validateMaxChars(force = false) {
+    const reading = readingEnabled();
     const raw = els.maxChars.value.trim();
-    const valid = maxCharsValue() !== null;
+    const valid = !reading || maxCharsValue() !== null;
     els.maxChars.setAttribute("aria-invalid", valid ? "false" : "true");
 
     const readingNav = els.navItems.find(
@@ -443,7 +503,7 @@
     );
     if (readingNav) readingNav.dataset.invalid = valid ? "false" : "true";
 
-    const show = !valid && (force || maxCharsTouched || raw.length > 0);
+    const show = reading && !valid && (force || maxCharsTouched || raw.length > 0);
     els.maxCharsError.hidden = !show;
     els.maxCharsError.textContent = show
       ? "Enter a whole number of 1 or more."
@@ -459,26 +519,32 @@
   }
 
   function syncActions() {
-    const valid = maxCharsValue() !== null;
+    const reading = readingEnabled();
+    const dictation = dictationEnabled();
+    const valid = !reading || maxCharsValue() !== null;
     const hotkeysReady =
-      Boolean(currentHotkey) &&
-      Boolean(currentDictationHotkey) &&
-      Boolean(currentDictationModel) &&
-      !hotkeysConflict(currentHotkey, currentDictationHotkey);
+      (!reading || Boolean(currentHotkey)) &&
+      (!dictation ||
+        (Boolean(currentDictationHotkey) && Boolean(currentDictationModel))) &&
+      !(reading && dictation && hotkeysConflict(currentHotkey, currentDictationHotkey));
+    const voiceReady = !reading || Boolean(currentVoicePath);
     const blocked = busy || resetBusy || removeBusy;
-    const canSave =
-      dirty &&
-      !blocked &&
-      valid &&
-      hotkeysReady &&
-      Boolean(currentVoicePath);
+    const canSave = dirty && !blocked && valid && hotkeysReady && voiceReady;
     els.saveBtn.disabled = !canSave;
-    if (!currentVoicePath) {
+    if (!voiceReady) {
       els.saveBtn.title = "Choose a voice first.";
     } else if (!valid) {
       els.saveBtn.title = "Fix the highlighted field first.";
     } else if (!hotkeysReady) {
-      els.saveBtn.title = "Read and dictation hotkeys must be different.";
+      if (dictation && !currentDictationModel) {
+        els.saveBtn.title = "Choose a dictation model first.";
+      } else if (reading && !currentHotkey) {
+        els.saveBtn.title = "Set a read hotkey first.";
+      } else if (dictation && !currentDictationHotkey) {
+        els.saveBtn.title = "Set a dictation hotkey first.";
+      } else {
+        els.saveBtn.title = "Read and dictation hotkeys must be different.";
+      }
     } else {
       els.saveBtn.title = "";
     }
@@ -1134,6 +1200,12 @@
       ["paste", "clipboard"],
       "paste",
     );
+    currentUsageMode = choiceValue(
+      view.usageMode,
+      ["both", "reading", "dictation"],
+      "both",
+    );
+    savedUsageMode = currentUsageMode;
     currentHudPosition = choiceValue(
       view.hudPosition,
       ["top", "cursor", "bottom"],
@@ -1163,6 +1235,7 @@
     els.dictationSoundCue.checked = Boolean(view.dictationSoundCue);
     els.dictationTrailingSpace.checked = Boolean(view.dictationTrailingSpace);
     setRadioValue(els.dictationOutputInputs, currentDictationOutput);
+    setRadioValue(els.usageModeInputs, currentUsageMode);
     els.hudEnabled.checked = Boolean(view.hudEnabled);
     setRadioValue(els.hudPositionInputs, currentHudPosition);
     updateDictationGuide();
@@ -1185,6 +1258,7 @@
     validateMaxChars();
     renderVoices();
     renderDictationModels();
+    applyUsageMode();
     setDirty(false);
   }
 
@@ -1237,7 +1311,9 @@
 
       if (!didInitialView) {
         didInitialView = true;
-        showPage(hasUsableVoice(view) ? "general" : "reading");
+        if (currentUsageMode === "dictation") showPage("dictation");
+        else if (readingEnabled() && !hasUsableVoice(view)) showPage("reading");
+        else showPage("general");
       }
     } catch (err) {
       setStatus(errorText(err), "error");
@@ -1328,6 +1404,11 @@
       markThemeChoice();
       applyTheme(savedTheme);
     }
+    if (currentUsageMode !== savedUsageMode) {
+      currentUsageMode = savedUsageMode;
+      setRadioValue(els.usageModeInputs, savedUsageMode);
+      applyUsageMode();
+    }
     if (!invoke) return;
     try {
       await invoke("close_settings");
@@ -1396,7 +1477,11 @@
       event.stopImmediatePropagation();
 
       const candidate = [...modifiers, key].join("+");
-      if (hotkeysConflict(candidate, recorder.otherHotkey())) {
+      if (
+        readingEnabled() &&
+        dictationEnabled() &&
+        hotkeysConflict(candidate, recorder.otherHotkey())
+      ) {
         hint.textContent =
           "Read and dictation hotkeys must be different. Press another combination.";
         return;
@@ -1439,6 +1524,17 @@
   els.autostart.addEventListener("change", () => {
     setDirty(true);
   });
+
+  for (const input of els.usageModeInputs) {
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      currentUsageMode = input.value;
+      markRadioGroup(els.usageModeInputs);
+      setStatus("Usage mode selected. Save changes to apply it.", "ok");
+      applyUsageMode();
+      setDirty(true);
+    });
+  }
 
   els.sentencePause.addEventListener("input", () => {
     els.sentencePauseValue.textContent = `${Number(els.sentencePause.value)} ms`;
@@ -1610,32 +1706,42 @@
     if (recording) stopRecording();
     setStatus("");
 
-    const maxChars = maxCharsValue();
-    if (maxChars === null) {
-      maxCharsTouched = true;
-      showPage("reading");
-      validateMaxChars(true);
-      setStatus(MAX_CHARS_MESSAGE, "error");
-      els.maxChars.focus();
+    const reading = readingEnabled();
+    const dictation = dictationEnabled();
+    let maxChars = 1;
+    if (reading) {
+      const currentMaxChars = maxCharsValue();
+      if (currentMaxChars === null) {
+        maxCharsTouched = true;
+        showPage("reading");
+        validateMaxChars(true);
+        setStatus(MAX_CHARS_MESSAGE, "error");
+        els.maxChars.focus();
+        return;
+      }
+      maxChars = currentMaxChars;
+
+      if (!currentVoicePath) {
+        showPage("reading");
+        setStatus("Choose a voice before saving.", "error");
+        return;
+      }
+
+      const pause = Number(els.sentencePause.value);
+      if (!Number.isInteger(pause) || pause < 0 || pause > 500) {
+        showPage("reading");
+        setStatus("Pause between sentences must be between 0 and 500 ms.", "error");
+        return;
+      }
+    }
+
+    if (dictation && !currentDictationModel) {
+      showPage("dictation");
+      setStatus("Choose a dictation model before saving.", "error");
       return;
     }
 
-    if (!currentVoicePath) {
-      showPage("reading");
-      setStatus("Choose a voice before saving.", "error");
-      return;
-    }
-
-    const sentencePauseMs = Number(els.sentencePause.value);
-    if (
-      !Number.isInteger(sentencePauseMs) ||
-      sentencePauseMs < 0 ||
-      sentencePauseMs > 500
-    ) {
-      showPage("reading");
-      setStatus("Pause between sentences must be between 0 and 500 ms.", "error");
-      return;
-    }
+    const sentencePauseMs = reading ? Number(els.sentencePause.value) : 0;
 
     busy = true;
     els.saveBtn.textContent = "Saving…";
@@ -1662,6 +1768,7 @@
           dictationSoundCue: els.dictationSoundCue.checked,
           dictationTrailingSpace: els.dictationTrailingSpace.checked,
           dictationOutput: currentDictationOutput,
+          usageMode: currentUsageMode,
         },
       });
       renderView(view);

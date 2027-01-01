@@ -38,15 +38,22 @@ Requires Windows 10 or 11, x64.
 
 ## Settings
 
-The window has a sidebar with six views:
+The masthead shows what is online and what is offline: **Online: downloads
+only** (voice samples and voice or dictation model downloads, only when you
+ask) and an **Offline** pill naming the active features. The window has a
+sidebar with six views:
 
-- **General** — the **Read hotkey** and **Dictation hotkey** panels. Click
-  **Record**, then press a combination with at least one modifier (`Ctrl`,
-  `Alt`, `Shift`, `Super`). Esc cancels. The two hotkeys must be different.
-  Both panels also appear in **Dictation**, so you can change either hotkey
-  from either view. **Startup** starts SpeakIt with Windows in the tray, and
-  **Reset** restores every setting to its default after a confirmation while
-  keeping installed voices and models.
+- **General** — **Use SpeakIt for**: **Reading and dictation** (default),
+  **Reading only** or **Dictation only**. The unused feature's view and
+  hotkey controls hide, its hotkey is turned off and its engine stops when you
+  save. Hidden settings keep their values and return when you turn the feature
+  back on. Below that are the **Read hotkey** and **Dictation hotkey** panels.
+  Click **Record**, then press a combination with at least one modifier
+  (`Ctrl`, `Alt`, `Shift`, `Super`). Esc cancels. The two hotkeys must be
+  different. Both panels also appear in **Dictation**, so you can change either
+  hotkey from either view. **Startup** starts SpeakIt with Windows in the tray,
+  and **Reset** restores every setting to its default after a confirmation
+  while keeping installed voices and models.
 - **Reading** — the **Voice** panel (catalog voices, voices already on this PC,
   **Rescan voices**, **Preview**, **Use**, **Download**, **Sample**, and an
   **Add a voice from a file** note), the **Sound** panel (speed `0.5` to `2.0`,
@@ -75,6 +82,13 @@ footer shows **Unsaved changes** while you have pending edits. **Cancel** or
 `Esc` closes the window and discards them. Switching views, previewing a voice
 or rescanning does not reset unsaved edits. Status and error messages share the
 footer row with **Cancel** and **Save changes** on every view.
+
+With **Reading only**, the **Dictation** view is hidden and the dictation
+hotkey is not registered; the whisper worker is not started. With **Dictation
+only**, the **Reading** view is hidden, the read hotkey is not registered, the
+Piper engine is not started and no voice is required. Saving a change of usage
+mode applies right away without a restart, and closing Settings without saving
+keeps the previous mode.
 
 ## Voices
 
@@ -119,9 +133,10 @@ still recording or transcribing is ignored.
 - Selected text is read through the clipboard and is never logged or sent.
 - Dictated audio is processed locally and is never logged, sent or written to
   disk. Transcripts are not logged; logs hold lengths and timings only.
-- Reads and dictation are fully offline after their model downloads. Hosted
-  voice samples and the voice and dictation model downloads are the only
-  network use.
+- Active features are fully offline after their model downloads. Hosted voice
+  samples and the voice and dictation model downloads are the only network use,
+  and only when you ask. The Settings header shows this online/offline split
+  and which features are active.
 - Settings, logs, voices and dictation models stay in `%APPDATA%\SpeakIt`.
 
 ## Build from source

@@ -67,6 +67,7 @@ No database. There are four small structures.
 | `dictation_sound_cue` | boolean | `true` | short cue when recording starts and stops |
 | `dictation_trailing_space` | boolean | `false` | add one space after each dictation |
 | `dictation_output` | string | `"paste"` | `paste` at the cursor or `clipboard` only |
+| `usage_mode` | string | `"both"` | `both` (reading and dictation), `reading` (reading only) or `dictation` (dictation only); missing field silently uses the default |
 
 Rules:
 - Missing file: create it with defaults.
@@ -124,6 +125,11 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 5. The trimmed transcript gets one trailing space when "Add a space" is on. In the default **paste** output it is inserted at the cursor through clipboard save, `Ctrl+V`, settle, and restore; in **clipboard** output it is written to the clipboard only. The HUD briefly shows `inserted`. Empty, failed, clipboard-busy, paste-failed or copy-failed outcomes show an error (HUD, or tray notification when the HUD is off) and leave the target untouched where possible.
 6. Audio and transcripts are never logged or written to disk; nothing is downloaded automatically.
 
+**Flow 6: usage mode**
+1. General's **Use SpeakIt for** chooses **Reading and dictation** (default), **Reading only** or **Dictation only**.
+2. Reading only hides the Dictation view and dictation hotkey controls, does not register the dictation hotkey and stops the dictation runtime. Dictation only hides the Reading view and reading hotkey controls, does not register the read hotkey and stops the speech runtime.
+3. The choice applies on Save without a restart. Cancel or closing the window discards an unsaved choice. Disabled settings keep their saved values and return when re-enabled.
+
 ## 2.6 Features and acceptance criteria
 
 ### F1: Hotkey reads the selection
@@ -175,16 +181,18 @@ Stopping happens before capture, so the 300 ms stop target is kept. Every press 
 ### F5: Settings window
 - Given the app is running, when the user chooses **Settings…** from the tray or double-clicks the tray icon, then one centered window titled "SpeakIt Settings" opens. Closing it hides the window and leaves the app running.
 - The window opens at 960 x 540 (16:9) and can be resized or maximized, down to a 760 x 480 minimum so the sidebar and footer never collapse. The sidebar stays fixed and the footer stays pinned; when a view does not fit, that view scrolls.
-- The window has a left sidebar with **Hotkey**, **Dictation**, **Reading**, **Voices**, **Appearance** and **About**. Each is a separate view; the footer with status, unsaved state, Cancel and Save stays visible on every view.
-- The window edits the hotkey, dictation hotkey and model, speed, volume, max characters, voice, whether to beep before and after a read, the theme, start-with-Windows, HUD visibility and position, sentence pause, dictation mode, microphone, cue, trailing space and output mode.
-- **General** also has Start SpeakIt when Windows starts and Reset settings to defaults. Reset asks for confirmation, restores the documented defaults immediately (including clearing the startup entry), keeps installed voices and models, and keeps the current voice if the default voice is not usable.
+- The masthead shows what is online and what is offline: an **Online: downloads only** pill (voice samples and voice/model downloads, only when asked) and an **Offline** pill listing the active features (**Reading & dictation**, **Reading** or **Dictation**). Both follow the chosen usage mode.
+- The window has a left sidebar with **General**, **Reading**, **Dictation**, **Appearance**, **What's New** and **About**. Each is a separate view; the footer with status, unsaved state, Cancel and Save stays visible on every view. Reading only hides the Dictation nav item and Dictation view; Dictation only hides the Reading nav item and Reading view.
+- The window edits the usage mode, hotkey, dictation hotkey and model, speed, volume, max characters, voice, whether to beep before and after a read, the theme, start-with-Windows, HUD visibility and position, sentence pause, dictation mode, microphone, cue, trailing space and output mode. Hidden feature controls are not validated or applied on Save.
+- **General** starts with **Use SpeakIt for**: Reading and dictation (default), Reading only or Dictation only. Reading only requires a valid voice and read hotkey and ignores dictation settings; Dictation only requires a valid dictation hotkey and model and does not require a voice. General also has Start SpeakIt when Windows starts and Reset settings to defaults. Reset asks for confirmation, restores the documented defaults immediately (including usage mode, usage of both features and clearing the startup entry), keeps installed voices and models, and keeps the current voice if the default voice is not usable.
 - **Appearance** offers **System**, **Light** and **Dark**, plus the floating indicator toggle and position **Top centre**, **Near cursor** or **Bottom centre**. System follows the Windows app theme and follows a change to it while the window is open. The theme choice applies as soon as it is picked, is written by Save, and Cancel leaves the saved theme in place. When the floating indicator is off, errors still reach tray notifications.
 - Given the beep is on, a short tone plays before the first sentence and again when playback finishes. Stopping with the hotkey, a failed read, a preview and an empty selection do not add a trailing beep.
 - The voice list is built by scanning `%APPDATA%\SpeakIt\voices` and the installed `voices` folder for `.onnx` files that have a matching `.onnx.json` sidecar. Each entry shows a friendly name such as `Amy (US English, medium)`. **Rescan** rescans the folders, so adding files by hand needs no restart.
 - **Preview** on an installed voice speaks a fixed sample with that voice using the current speed and volume. It does not change the saved voice or `config.json`, and the normal hotkey stops it. Catalog **Sample** plays the hosted mp3 before a download.
 - **Reading** offers a sentence pause from 0 to 500 ms (default 0) between sentences.
 - **About** shows the version, a privacy note, the config, voices and models paths, downloaded files size, a Remove unused voices/models button (with confirmation; never deletes the voice or model in use, hand-added files or files while a download is running), and links to the source, issue tracker, licence, third-party notices and security policy. Only those fixed links and links that appear in the shipped catalog can be opened.
-- On first run with no usable voice, the Voices view opens first so the download choice is the first thing in the window.
+- On first run with no usable voice and reading enabled, the Reading view opens first so the download choice is the first thing in the window. In Dictation only mode the Dictation view opens first instead.
+- Switching usage mode on Save applies immediately: enabling Reading starts the speech runtime (when a usable voice exists) and registers the read hotkey; disabling Reading unregisters it and stops the speech runtime. Enabling Dictation starts the dictation runtime and registers the dictation hotkey; disabling Dictation unregisters it and stops the dictation runtime. A registration or engine failure leaves the previous mode and hotkeys working.
 - Closing the window or Cancel discards unsaved edits. Save is disabled while the form is clean or invalid, and switching or previewing a voice does not reset unsaved speed, volume, hotkey or max-chars edits. An invalid max-chars value marks the Reading nav item and shows the message in the footer on any view.
 - The hotkey is entered by pressing a combination with at least one modifier. Esc cancels recording. The value is shown in a form such as `Ctrl+Alt+R`.
 - Given valid values, when the user saves, then `config.json` is replaced atomically and the values apply immediately: a changed hotkey is registered without a restart, speed, volume and max characters apply to the next read, and a changed voice starts the new Piper engine before the old one stops.
